@@ -53,6 +53,7 @@ jobs:
           /tmp/ac3py/bin/python - << 'PYEOF'
           from pathlib import Path
           import re
+          import textwrap
           from PIL import Image, ImageDraw
 
           root = Path("winlator_src")
@@ -65,7 +66,7 @@ jobs:
           # 1. Rebrand app_name to AC3 Launcher
           for sf in res.rglob("strings.xml"):
               txt = sf.read_text(encoding="utf-8", errors="ignore")
-              new_txt = re.sub(r"<string name=\"app_name\">.*?</string>", "<string name=\"app_name\">AC3 Launcher</string>", txt)
+              new_txt = re.sub(r'<string name="app_name">.*?</string>', '<string name="app_name">AC3 Launcher</string>', txt)
               if new_txt != txt:
                   sf.write_text(new_txt, encoding="utf-8")
 
@@ -107,764 +108,845 @@ jobs:
           (anydpi / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
           (anydpi / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
 
-          # 4. Write pure-Java testable AC3ProfileHelper
-          (java_root / "AC3ProfileHelper.java").write_text("""package com.winlator;
+          # 4. Write pure-Java testable AC3ProfileHelper using RAW string literal so regex escapes are preserved verbatim
+          helper_java = textwrap.dedent(r"""
+              package com.winlator;
 
-          import java.util.regex.Matcher;
-          import java.util.regex.Pattern;
+              import java.util.ArrayList;
+              import java.util.List;
+              import java.util.regex.Matcher;
+              import java.util.regex.Pattern;
 
-          public final class AC3ProfileHelper {
-              private static final Pattern ADRENO_PATTERN = Pattern.compile("adreno\\D*(\\d{3,4})", Pattern.CASE_INSENSITIVE);
-              public static final long MIN_ROOTFS_FREE_BYTES = 1500L * 1024L * 1024L;
+              public final class AC3ProfileHelper {
+                  private static final Pattern ADRENO_PATTERN = Pattern.compile("adreno\\D*(\\d{3,4})", Pattern.CASE_INSENSITIVE);
+                  private static final Pattern DRIVE_PREFIX = Pattern.compile("([A-Z]):");
+                  public static final long MIN_ROOTFS_FREE_BYTES = 1500L * 1024L * 1024L;
 
-              private AC3ProfileHelper() {}
+                  private AC3ProfileHelper() {}
 
-              public static int parseAdrenoModel(String gpuRenderer) {
-                  if (gpuRenderer == null || gpuRenderer.trim().isEmpty()) return 0;
-                  Matcher m = ADRENO_PATTERN.matcher(gpuRenderer);
-                  if (!m.find()) return 0;
-                  try {
-                      return Integer.parseInt(m.group(1));
-                  } catch (NumberFormatException ignored) {
-                      return 0;
-                  }
-              }
-
-              public static String chooseDriver(String gpuRenderer, int safetyStep) {
-                  int adreno = parseAdrenoModel(gpuRenderer);
-                  if (adreno >= 610) {
-                      // Only flip Adreno between Turnip and Vortek on fallback step >= 2
-                      return safetyStep >= 2 ? "vortek" : "turnip";
-                  }
-                  // Never assign Turnip on Mali/Immortalis/Unknown GPUs
-                  return "vortek";
-              }
-
-              public static String chooseScreenSize(String gpuRenderer, int ramGb, int safetyStep) {
-                  int adreno = parseAdrenoModel(gpuRenderer);
-                  if (safetyStep >= 1 || ramGb < 4 || (adreno > 0 && adreno < 640)) {
-                      return "800x600";
-                  }
-                  boolean flagship = (adreno >= 730 && adreno < 800) || adreno >= 825;
-                  return (flagship && ramGb >= 7) ? "1280x720" : "960x544";
-              }
-
-              public static String chooseBox64Preset(int safetyStep) {
-                  return safetyStep == 0 ? "INTERMEDIATE" : "STABILITY";
-              }
-
-              public static String buildDrivesString(String gameDirPath, String defaultDrives) {
-                  String cleaned = defaultDrives == null ? "" : defaultDrives.replaceAll("G:[^A-Z:]*", "");
-                  if (gameDirPath == null || gameDirPath.trim().isEmpty()) return cleaned;
-                  return "G:" + gameDirPath.trim() + cleaned;
-              }
-
-              public static String applyFpsCapEnv(String envVars, int fpsCap) {
-                  int safeFps = (fpsCap == 30 || fpsCap == 45 || fpsCap == 60) ? fpsCap : 30;
-                  String base = envVars == null ? "" : envVars.replaceAll("(^|\\s+)DXVK_FRAME_RATE=[0-9]+", "").trim();
-                  return (base.isEmpty() ? "" : base + " ") + "DXVK_FRAME_RATE=" + safeFps;
-              }
-
-              public static boolean isGameExecutableName(String name) {
-                  return name != null && name.equalsIgnoreCase("AC3SP.exe");
-              }
-
-              public static String resolveStoragePathFromDocId(String docId, String primaryExternalPath) {
-                  if (docId == null || docId.trim().isEmpty()) return null;
-                  int colon = docId.indexOf(':');
-                  if (colon <= 0) return null;
-                  String volume = docId.substring(0, colon);
-                  String rel = docId.substring(colon + 1);
-                  if ("primary".equalsIgnoreCase(volume)) {
-                      if (primaryExternalPath == null || primaryExternalPath.isEmpty()) return null;
-                      return rel.isEmpty() ? primaryExternalPath : primaryExternalPath + "/" + rel;
-                  }
-                  // Removable SD card / USB OTG volume (e.g., XXXX-XXXX)
-                  return rel.isEmpty() ? "/storage/" + volume : "/storage/" + volume + "/" + rel;
-              }
-
-              public static boolean hasEnoughSpaceForRootFS(long availableBytes) {
-                  return availableBytes >= MIN_ROOTFS_FREE_BYTES;
-              }
-          }
-          """, encoding="utf-8")
-
-          # 5. Write JUnit 4 unit tests for AC3ProfileHelper
-          (test_root / "AC3ProfileHelperTest.java").write_text("""package com.winlator;
-
-          import org.junit.Test;
-          import static org.junit.Assert.*;
-
-          public class AC3ProfileHelperTest {
-              @Test
-              public void parseAdrenoModel_handlesRealAndEdgeStrings() {
-                  assertEquals(730, AC3ProfileHelper.parseAdrenoModel("Adreno (TM) 730"));
-                  assertEquals(610, AC3ProfileHelper.parseAdrenoModel("Adreno (TM) 610 v2"));
-                  assertEquals(830, AC3ProfileHelper.parseAdrenoModel("Qualcomm Adreno 830"));
-                  assertEquals(0, AC3ProfileHelper.parseAdrenoModel("Mali-G710 MC10"));
-                  assertEquals(0, AC3ProfileHelper.parseAdrenoModel("Immortalis-G715"));
-                  assertEquals(0, AC3ProfileHelper.parseAdrenoModel(""));
-                  assertEquals(0, AC3ProfileHelper.parseAdrenoModel(null));
-              }
-
-              @Test
-              public void chooseDriver_neverUsesTurnipOnMali() {
-                  assertEquals("turnip", AC3ProfileHelper.chooseDriver("Adreno (TM) 730", 0));
-                  assertEquals("vortek", AC3ProfileHelper.chooseDriver("Adreno (TM) 730", 2));
-                  assertEquals("vortek", AC3ProfileHelper.chooseDriver("Mali-G710", 0));
-                  assertEquals("vortek", AC3ProfileHelper.chooseDriver("Mali-G710", 2));
-                  assertEquals("vortek", AC3ProfileHelper.chooseDriver("", 0));
-              }
-
-              @Test
-              public void chooseScreenSize_respectsSafetyStepAndRam() {
-                  assertEquals("1280x720", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 8, 0));
-                  assertEquals("960x544", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 6, 0));
-                  assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 8, 1));
-                  assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 610", 8, 0));
-                  assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Mali-G68", 3, 0));
-              }
-
-              @Test
-              public void buildDrivesString_avoidsDuplicateGDrive() {
-                  assertEquals("G:/sdcard/AC3D:/Download", AC3ProfileHelper.buildDrivesString("/sdcard/AC3", "D:/Download"));
-                  assertEquals("G:/sdcard/NewAC3D:/Download", AC3ProfileHelper.buildDrivesString("/sdcard/NewAC3", "G:/sdcard/OldAC3D:/Download"));
-              }
-
-              @Test
-              public void applyFpsCapEnv_replacesExistingValue() {
-                  assertEquals("DXVK_ASYNC=1 DXVK_FRAME_RATE=60", AC3ProfileHelper.applyFpsCapEnv("DXVK_ASYNC=1 DXVK_FRAME_RATE=30", 60));
-                  assertEquals("DXVK_FRAME_RATE=30", AC3ProfileHelper.applyFpsCapEnv("", 99));
-              }
-
-              @Test
-              public void resolveStoragePath_supportsPrimaryAndSdCard() {
-                  assertEquals("/storage/emulated/0/Games/AC3", AC3ProfileHelper.resolveStoragePathFromDocId("primary:Games/AC3", "/storage/emulated/0"));
-                  assertEquals("/storage/1234-ABCD/Games/AC3", AC3ProfileHelper.resolveStoragePathFromDocId("1234-ABCD:Games/AC3", "/storage/emulated/0"));
-                  assertNull(AC3ProfileHelper.resolveStoragePathFromDocId("invalid", "/storage/emulated/0"));
-              }
-          }
-          """, encoding="utf-8")
-
-          # 6. Write hardened AC3HomeActivity.java
-          (java_root / "AC3HomeActivity.java").write_text("""package com.winlator;
-
-          import android.Manifest;
-          import android.app.ActivityManager;
-          import android.app.AlertDialog;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.content.pm.PackageManager;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
-          import android.graphics.drawable.GradientDrawable;
-          import android.hardware.input.InputManager;
-          import android.net.Uri;
-          import android.opengl.EGL14;
-          import android.opengl.EGLConfig;
-          import android.opengl.EGLContext;
-          import android.opengl.EGLDisplay;
-          import android.opengl.EGLSurface;
-          import android.opengl.GLES20;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.os.Environment;
-          import android.os.StatFs;
-          import android.provider.DocumentsContract;
-          import android.provider.Settings;
-          import android.util.TypedValue;
-          import android.view.Gravity;
-          import android.view.InputDevice;
-          import android.view.View;
-          import android.widget.Button;
-          import android.widget.ImageView;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import android.widget.Toast;
-
-          import androidx.appcompat.app.AppCompatActivity;
-
-          import com.winlator.container.Container;
-          import com.winlator.container.ContainerManager;
-          import com.winlator.xenvironment.RootFS;
-          import com.winlator.xenvironment.RootFSInstaller;
-
-          import org.json.JSONException;
-          import org.json.JSONObject;
-
-          import java.io.File;
-
-          public class AC3HomeActivity extends AppCompatActivity implements InputManager.InputDeviceListener {
-              private static final int REQ_FOLDER = 1001;
-              private static final int REQ_STORAGE = 1002;
-              private static final long QUICK_EXIT_MS = 12000L;
-
-              private SharedPreferences prefs;
-              private InputManager inputManager;
-              private TextView statusView;
-              private TextView folderView;
-              private TextView padView;
-              private Button btnPlay;
-              private final Button[] fpsButtons = new Button[3];
-              private final int[] fpsValues = new int[]{30, 45, 60};
-
-              private int fpsCap = 30;
-              private String gpu = "";
-              private volatile boolean installingRootFS = false;
-              private volatile boolean creatingContainer = false;
-              private volatile boolean launchInProgress = false;
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  prefs = getSharedPreferences("ac3_home", Context.MODE_PRIVATE);
-                  inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
-                  fpsCap = prefs.getInt("fps_cap", 30);
-                  gpu = detectGpuSafe();
-
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.HORIZONTAL);
-                  root.setBackgroundColor(Color.parseColor("#0A0E14"));
-                  root.setPadding(dp(18), dp(14), dp(18), dp(14));
-
-                  // Left hero column with uploaded AC3 artwork
-                  LinearLayout left = new LinearLayout(this);
-                  left.setOrientation(LinearLayout.VERTICAL);
-                  left.setGravity(Gravity.CENTER);
-                  LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f);
-                  lpLeft.rightMargin = dp(16);
-                  root.addView(left, lpLeft);
-
-                  ImageView hero = new ImageView(this);
-                  hero.setImageResource(R.drawable.ac3_hero);
-                  hero.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                  left.addView(hero, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
-
-                  // Right control column (scrollable so nothing clips)
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setFillViewport(true);
-                  root.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.15f));
-
-                  LinearLayout right = new LinearLayout(this);
-                  right.setOrientation(LinearLayout.VERTICAL);
-                  scroll.addView(right);
-
-                  right.addView(label("ASSASSIN'S CREED III", 11, "#D62828", true));
-                  right.addView(label("AC3 Standalone Launcher", 22, "#E6EDF3", true));
-
-                  statusView = label(buildStatusSummary(), 11, "#8B949E", false);
-                  right.addView(statusView);
-
-                  spacer(right, 10);
-
-                  // Game folder card
-                  LinearLayout folderCard = card();
-                  folderCard.addView(label("GAME FOLDER", 10, "#3A86FF", true));
-                  folderView = label(getSavedFolderLabel(), 13, "#E6EDF3", true);
-                  folderCard.addView(folderView);
-                  spacer(folderCard, 6);
-                  Button btnBrowse = styledBtn("Browse Game Folder", "#21262D", "#E6EDF3");
-                  btnBrowse.setOnClickListener(v -> openFolderPicker());
-                  folderCard.addView(btnBrowse);
-                  right.addView(folderCard);
-
-                  spacer(right, 8);
-
-                  // Engine & Controller card
-                  LinearLayout hwCard = card();
-                  hwCard.addView(label("ENGINE & MANETTE", 10, "#2EC4B6", true));
-                  hwCard.addView(label("Direct AC3 launch via bundled Winlator engine", 11, "#E6EDF3", false));
-                  padView = label(getControllerSummary(), 11, "#E9C46A", false);
-                  hwCard.addView(padView);
-                  spacer(hwCard, 6);
-
-                  LinearLayout fpsRow = new LinearLayout(this);
-                  fpsRow.setOrientation(LinearLayout.HORIZONTAL);
-                  for (int idx = 0; idx < fpsValues.length; idx++) {
-                      final int val = fpsValues[idx];
-                      Button fb = styledBtn(val + " FPS", "#21262D", "#E6EDF3");
-                      fb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                      LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-                      if (idx < fpsValues.length - 1) flp.rightMargin = dp(6);
-                      fb.setOnClickListener(v -> {
-                          fpsCap = val;
-                          prefs.edit().putInt("fps_cap", val).apply();
-                          updateFpsButtons();
-                          updateStatusText("FPS cap set to " + val + " FPS");
-                      });
-                      fpsButtons[idx] = fb;
-                      fpsRow.addView(fb, flp);
-                  }
-                  hwCard.addView(fpsRow);
-                  right.addView(hwCard);
-
-                  spacer(right, 10);
-
-                  btnPlay = styledBtn("PLAY ASSASSIN'S CREED III", "#D62828", "#FFFFFF");
-                  btnPlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                  btnPlay.setOnClickListener(v -> launchEngine());
-                  right.addView(btnPlay, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
-
-                  spacer(right, 6);
-
-                  Button btnEngine = styledBtn("Engine & Container Settings", "#161B22", "#8B949E");
-                  btnEngine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                  btnEngine.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
-                  right.addView(btnEngine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
-
-                  setContentView(root);
-                  updateFpsButtons();
-              }
-
-              @Override
-              protected void onResume() {
-                  super.onResume();
-                  if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
-                  if (padView != null) padView.setText(getControllerSummary());
-                  launchInProgress = false;
-                  setPlayBusy(installingRootFS || creatingContainer, installingRootFS ? "Installing Runtime..." : (creatingContainer ? "Preparing Container..." : "PLAY ASSASSIN'S CREED III"));
-
-                  long started = prefs.getLong("started_at", 0L);
-                  if (started > 0L) {
-                      prefs.edit().remove("started_at").apply();
-                      long elapsed = System.currentTimeMillis() - started;
-                      if (elapsed > 0L && elapsed < QUICK_EXIT_MS) {
-                          new AlertDialog.Builder(this)
-                              .setTitle("Game closed quickly")
-                              .setMessage("Switch to a safer graphics profile for the next launch?")
-                              .setPositiveButton("Use Safer Profile", (d, w) -> {
-                                  int maxSteps = AC3ProfileHelper.parseAdrenoModel(gpu) >= 610 ? 3 : 2;
-                                  int next = (prefs.getInt("step", 0) + 1) % maxSteps;
-                                  prefs.edit().putInt("step", next).apply();
-                                  updateStatusText(buildStatusSummary());
-                              })
-                              .setNegativeButton("Keep Current", null)
-                              .show();
-                      }
-                  }
-              }
-
-              @Override
-              protected void onPause() {
-                  if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
-                  super.onPause();
-              }
-
-              @Override
-              public void onInputDeviceAdded(int deviceId) {
-                  if (padView != null) padView.setText(getControllerSummary());
-              }
-
-              @Override
-              public void onInputDeviceRemoved(int deviceId) {
-                  if (padView != null) padView.setText(getControllerSummary());
-              }
-
-              @Override
-              public void onInputDeviceChanged(int deviceId) {
-                  if (padView != null) padView.setText(getControllerSummary());
-              }
-
-              private void openFolderPicker() {
-                  try {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                      startActivityForResult(i, REQ_FOLDER);
-                  } catch (Exception e) {
-                      toast("No folder picker available: " + e.getMessage());
-                  }
-              }
-
-              @Override
-              protected void onActivityResult(int req, int res, Intent data) {
-                  super.onActivityResult(req, res, data);
-                  if (req == REQ_FOLDER && res == RESULT_OK && data != null && data.getData() != null) {
-                      Uri uri = data.getData();
+                  public static int parseAdrenoModel(String gpuRenderer) {
+                      if (gpuRenderer == null || gpuRenderer.trim().isEmpty()) return 0;
+                      Matcher m = ADRENO_PATTERN.matcher(gpuRenderer);
+                      if (!m.find()) return 0;
                       try {
-                          getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                      } catch (Exception ignored) {}
-                      String docId;
-                      try {
-                          docId = DocumentsContract.getTreeDocumentId(uri);
-                      } catch (Exception e) {
-                          toast("Could not read selected folder");
-                          return;
-                      }
-                      String resolved = AC3ProfileHelper.resolveStoragePathFromDocId(docId, Environment.getExternalStorageDirectory().getAbsolutePath());
-                      String name = docId.contains(":") ? docId.substring(docId.indexOf(':') + 1) : docId;
-                      prefs.edit()
-                          .putString("game_folder_uri", uri.toString())
-                          .putString("game_folder_name", name.isEmpty() ? "Game Folder" : name)
-                          .putString("game_folder_path", resolved == null ? "" : resolved)
-                          .apply();
-                      File exe = findGameExecutable(resolveGameDir());
-                      folderView.setText(getSavedFolderLabel() + (exe != null ? " (AC3SP.exe verified)" : " (AC3SP.exe not found)"));
-                      updateStatusText(exe != null ? "Verified AC3SP.exe — ready to launch" : "Pick the exact folder containing AC3SP.exe");
-                  }
-              }
-
-              private boolean hasStoragePermission() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                      return Environment.isExternalStorageManager();
-                  }
-                  return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-              }
-
-              private void requestStorageAccess() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                      new AlertDialog.Builder(this)
-                          .setTitle("Storage Access Required")
-                          .setMessage("Enable All files access so the bundled Wine runtime can read your AC3SP.exe game folder.")
-                          .setPositiveButton("Open Settings", (d, w) -> {
-                              try {
-                                  Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()));
-                                  startActivity(intent);
-                              } catch (Exception e) {
-                                  startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                              }
-                          })
-                          .setNegativeButton("Cancel", null)
-                          .show();
-                  } else {
-                      requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
-                  }
-              }
-
-              public void onRootFSInstallFinished() {
-                  installingRootFS = false;
-                  if (isFinishing() || isDestroyed()) return;
-                  setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
-                  RootFS rootFS = RootFS.find(this);
-                  if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
-                      updateStatusText("RootFS installation did not complete. Check free storage.");
-                      toast("Runtime setup failed. Ensure at least 1.5 GB free space.");
-                      return;
-                  }
-                  launchEngine();
-              }
-
-              public void launchEngine() {
-                  if (isFinishing() || isDestroyed()) return;
-                  if (installingRootFS || creatingContainer || launchInProgress) return;
-
-                  if (!hasStoragePermission()) {
-                      requestStorageAccess();
-                      return;
-                  }
-
-                  File gameDir = resolveGameDir();
-                  File exeFile = findGameExecutable(gameDir);
-                  if (gameDir == null || exeFile == null) {
-                      toast("Select the folder containing AC3SP.exe first");
-                      updateStatusText("Missing valid AC3SP.exe in selected folder");
-                      return;
-                  }
-
-                  RootFS rootFS = RootFS.find(this);
-                  if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
-                      long freeBytes = getAvailableInternalBytes();
-                      if (!AC3ProfileHelper.hasEnoughSpaceForRootFS(freeBytes)) {
-                          long freeMb = freeBytes / (1024L * 1024L);
-                          new AlertDialog.Builder(this)
-                              .setTitle("Insufficient Storage")
-                              .setMessage("At least 1.5 GB of free internal storage is required to install the runtime (found " + freeMb + " MB).")
-                              .setPositiveButton("OK", null)
-                              .show();
-                          return;
-                      }
-                      installingRootFS = true;
-                      setPlayBusy(true, "Installing Runtime...");
-                      updateStatusText("Installing bundled Wine/Box64 RootFS...");
-                      RootFSInstaller.install(this);
-                      return;
-                  }
-
-                  ContainerManager manager = new ContainerManager(this);
-                  Container container = null;
-                  for (Container c : manager.getContainers()) {
-                      if ("AC3".equals(c.getName())) {
-                          container = c;
-                          break;
+                          return Integer.parseInt(m.group(1));
+                      } catch (NumberFormatException ignored) {
+                          return 0;
                       }
                   }
-                  if (container == null) {
-                      createContainer(manager);
-                      return;
+
+                  public static String chooseDriver(String gpuRenderer, int safetyStep) {
+                      int adreno = parseAdrenoModel(gpuRenderer);
+                      if (adreno >= 610) {
+                          return safetyStep >= 2 ? "vortek" : "turnip";
+                      }
+                      return "vortek";
                   }
 
-                  launchInProgress = true;
-                  setPlayBusy(true, "Starting AC3...");
-                  applyProfile(container);
-                  container.setDrives(AC3ProfileHelper.buildDrivesString(gameDir.getAbsolutePath(), Container.DEFAULT_DRIVES));
-                  container.setEnvVars(AC3ProfileHelper.applyFpsCapEnv(container.getEnvVars(), fpsCap));
-                  container.saveData();
+                  public static String chooseScreenSize(String gpuRenderer, int ramGb, int safetyStep) {
+                      int adreno = parseAdrenoModel(gpuRenderer);
+                      if (safetyStep >= 1 || ramGb < 4 || (adreno > 0 && adreno < 640)) {
+                          return "800x600";
+                      }
+                      boolean flagship = (adreno >= 730 && adreno < 800) || adreno >= 825;
+                      return (flagship && ramGb >= 7) ? "1280x720" : "960x544";
+                  }
 
-                  Intent i = new Intent(this, XServerDisplayActivity.class);
-                  i.putExtra("container_id", container.id);
-                  i.putExtra("exec_path", exeFile.getAbsolutePath());
-                  prefs.edit().putLong("started_at", System.currentTimeMillis()).apply();
-                  try {
-                      startActivity(i);
-                  } catch (Exception e) {
-                      launchInProgress = false;
-                      prefs.edit().remove("started_at").apply();
-                      setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
-                      toast("Failed to start engine: " + e.getMessage());
+                  public static String chooseBox64Preset(int safetyStep) {
+                      return safetyStep == 0 ? "INTERMEDIATE" : "STABILITY";
+                  }
+
+                  public static String buildDrivesString(String gameDirPath, String defaultDrives) {
+                      String src = defaultDrives == null ? "" : defaultDrives;
+                      Matcher m = DRIVE_PREFIX.matcher(src);
+                      List<int[]> boundaries = new ArrayList<int[]>();
+                      while (m.find()) {
+                          int start = m.start();
+                          // Avoid splitting inside a Windows path or mid-word; drive markers appear at start or immediately after a path char
+                          boundaries.add(new int[]{start, m.end(), m.group(1).charAt(0)});
+                      }
+                      StringBuilder kept = new StringBuilder();
+                      for (int i = 0; i < boundaries.size(); i++) {
+                          int[] b = boundaries.get(i);
+                          int end = (i + 1 < boundaries.size()) ? boundaries.get(i + 1)[0] : src.length();
+                          if (b[2] == 'G') continue;
+                          kept.append(src, b[0], end);
+                      }
+                      if (boundaries.isEmpty() && !src.isEmpty()) {
+                          kept.append(src);
+                      }
+                      if (gameDirPath == null || gameDirPath.trim().isEmpty()) {
+                          return kept.toString();
+                      }
+                      return "G:" + gameDirPath.trim() + kept.toString();
+                  }
+
+                  public static String applyFpsCapEnv(String envVars, int fpsCap) {
+                      int safeFps = (fpsCap == 30 || fpsCap == 45 || fpsCap == 60) ? fpsCap : 30;
+                      String base = envVars == null ? "" : envVars.replaceAll("(^|\\s+)DXVK_FRAME_RATE=[0-9]+", "").trim();
+                      return (base.isEmpty() ? "" : base + " ") + "DXVK_FRAME_RATE=" + safeFps;
+                  }
+
+                  public static boolean isGameExecutableName(String name) {
+                      return name != null && name.equalsIgnoreCase("AC3SP.exe");
+                  }
+
+                  public static String resolveStoragePathFromDocId(String docId, String primaryExternalPath) {
+                      if (docId == null || docId.trim().isEmpty()) return null;
+                      int colon = docId.indexOf(':');
+                      if (colon <= 0) return null;
+                      String volume = docId.substring(0, colon);
+                      String rel = docId.substring(colon + 1);
+                      if ("primary".equalsIgnoreCase(volume)) {
+                          if (primaryExternalPath == null || primaryExternalPath.isEmpty()) return null;
+                          return rel.isEmpty() ? primaryExternalPath : primaryExternalPath + "/" + rel;
+                      }
+                      return rel.isEmpty() ? "/storage/" + volume : "/storage/" + volume + "/" + rel;
+                  }
+
+                  public static boolean hasEnoughSpaceForRootFS(long availableBytes) {
+                      return availableBytes >= MIN_ROOTFS_FREE_BYTES;
                   }
               }
+          """).lstrip()
+          (java_root / "AC3ProfileHelper.java").write_text(helper_java, encoding="utf-8")
 
-              private void createContainer(ContainerManager manager) {
-                  if (creatingContainer) return;
-                  creatingContainer = true;
-                  setPlayBusy(true, "Preparing Container...");
-                  updateStatusText("Creating AC3 container...");
-                  try {
-                      JSONObject data = new JSONObject();
-                      data.put("name", "AC3");
-                      data.put("startupSelection", Container.STARTUP_SELECTION_AGGRESSIVE);
-                      manager.createContainerAsync(data, c -> {
-                          creatingContainer = false;
-                          if (isFinishing() || isDestroyed()) return;
+          # 5. Write JUnit 4 unit tests using RAW string literal
+          test_java = textwrap.dedent(r"""
+              package com.winlator;
+
+              import org.junit.Test;
+              import static org.junit.Assert.*;
+
+              public class AC3ProfileHelperTest {
+                  @Test
+                  public void parseAdrenoModel_handlesRealAndEdgeStrings() {
+                      assertEquals(730, AC3ProfileHelper.parseAdrenoModel("Adreno (TM) 730"));
+                      assertEquals(610, AC3ProfileHelper.parseAdrenoModel("Adreno (TM) 610 v2"));
+                      assertEquals(830, AC3ProfileHelper.parseAdrenoModel("Qualcomm Adreno 830"));
+                      assertEquals(0, AC3ProfileHelper.parseAdrenoModel("Mali-G710 MC10"));
+                      assertEquals(0, AC3ProfileHelper.parseAdrenoModel("Immortalis-G715"));
+                      assertEquals(0, AC3ProfileHelper.parseAdrenoModel(""));
+                      assertEquals(0, AC3ProfileHelper.parseAdrenoModel(null));
+                  }
+
+                  @Test
+                  public void chooseDriver_neverUsesTurnipOnMali() {
+                      assertEquals("turnip", AC3ProfileHelper.chooseDriver("Adreno (TM) 730", 0));
+                      assertEquals("vortek", AC3ProfileHelper.chooseDriver("Adreno (TM) 730", 2));
+                      assertEquals("vortek", AC3ProfileHelper.chooseDriver("Mali-G710", 0));
+                      assertEquals("vortek", AC3ProfileHelper.chooseDriver("Mali-G710", 2));
+                      assertEquals("vortek", AC3ProfileHelper.chooseDriver("", 0));
+                  }
+
+                  @Test
+                  public void chooseScreenSize_respectsSafetyStepAndRam() {
+                      assertEquals("1280x720", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 8, 0));
+                      assertEquals("960x544", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 6, 0));
+                      assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 730", 8, 1));
+                      assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Adreno (TM) 610", 8, 0));
+                      assertEquals("800x600", AC3ProfileHelper.chooseScreenSize("Mali-G68", 3, 0));
+                  }
+
+                  @Test
+                  public void buildDrivesString_handlesUppercaseSpacesAndDuplicates() {
+                      assertEquals("G:/sdcard/AC3D:/Download", AC3ProfileHelper.buildDrivesString("/sdcard/AC3", "D:/Download"));
+                      assertEquals("G:/sdcard/NewAC3D:/Download", AC3ProfileHelper.buildDrivesString("/sdcard/NewAC3", "G:/sdcard/OldAC3D:/Download"));
+                      assertEquals("G:/sdcard/My Games/AC3D:/DownloadE:/Music", AC3ProfileHelper.buildDrivesString("/sdcard/My Games/AC3", "D:/DownloadG:/sdcard/Old AC3 IIIE:/Music"));
+                      assertEquals("D:/Download", AC3ProfileHelper.buildDrivesString("", "G:/sdcard/OldAC3D:/Download"));
+                      assertEquals("", AC3ProfileHelper.buildDrivesString(null, null));
+                  }
+
+                  @Test
+                  public void applyFpsCapEnv_replacesExistingValue() {
+                      assertEquals("DXVK_ASYNC=1 DXVK_FRAME_RATE=60", AC3ProfileHelper.applyFpsCapEnv("DXVK_ASYNC=1 DXVK_FRAME_RATE=30", 60));
+                      assertEquals("DXVK_FRAME_RATE=30", AC3ProfileHelper.applyFpsCapEnv("", 99));
+                  }
+
+                  @Test
+                  public void resolveStoragePath_supportsPrimaryAndSdCard() {
+                      assertEquals("/storage/emulated/0/Games/AC3", AC3ProfileHelper.resolveStoragePathFromDocId("primary:Games/AC3", "/storage/emulated/0"));
+                      assertEquals("/storage/1234-ABCD/Games/AC3", AC3ProfileHelper.resolveStoragePathFromDocId("1234-ABCD:Games/AC3", "/storage/emulated/0"));
+                      assertNull(AC3ProfileHelper.resolveStoragePathFromDocId("invalid", "/storage/emulated/0"));
+                  }
+              }
+          """).lstrip()
+          (test_root / "AC3ProfileHelperTest.java").write_text(test_java, encoding="utf-8")
+
+          # 6. Write hardened AC3HomeActivity.java using RAW string literal
+          home_java = textwrap.dedent(r"""
+              package com.winlator;
+
+              import android.Manifest;
+              import android.app.ActivityManager;
+              import android.app.AlertDialog;
+              import android.content.Context;
+              import android.content.Intent;
+              import android.content.SharedPreferences;
+              import android.content.UriPermission;
+              import android.content.pm.PackageManager;
+              import android.graphics.Color;
+              import android.graphics.Typeface;
+              import android.graphics.drawable.GradientDrawable;
+              import android.hardware.input.InputManager;
+              import android.net.Uri;
+              import android.opengl.EGL14;
+              import android.opengl.EGLConfig;
+              import android.opengl.EGLContext;
+              import android.opengl.EGLDisplay;
+              import android.opengl.EGLSurface;
+              import android.opengl.GLES20;
+              import android.os.Build;
+              import android.os.Bundle;
+              import android.os.Environment;
+              import android.os.StatFs;
+              import android.provider.DocumentsContract;
+              import android.provider.Settings;
+              import android.util.TypedValue;
+              import android.view.Gravity;
+              import android.view.InputDevice;
+              import android.view.View;
+              import android.widget.Button;
+              import android.widget.ImageView;
+              import android.widget.LinearLayout;
+              import android.widget.ScrollView;
+              import android.widget.TextView;
+              import android.widget.Toast;
+
+              import androidx.appcompat.app.AppCompatActivity;
+
+              import com.winlator.container.Container;
+              import com.winlator.container.ContainerManager;
+              import com.winlator.xenvironment.RootFS;
+              import com.winlator.xenvironment.RootFSInstaller;
+
+              import org.json.JSONException;
+              import org.json.JSONObject;
+
+              import java.io.File;
+
+              public class AC3HomeActivity extends AppCompatActivity implements InputManager.InputDeviceListener {
+                  private static final int REQ_FOLDER = 1001;
+                  private static final int REQ_STORAGE = 1002;
+                  private static final long QUICK_EXIT_MS = 12000L;
+
+                  private SharedPreferences prefs;
+                  private InputManager inputManager;
+                  private TextView statusView;
+                  private TextView folderView;
+                  private TextView padView;
+                  private Button btnPlay;
+                  private final Button[] fpsButtons = new Button[3];
+                  private final int[] fpsValues = new int[]{30, 45, 60};
+
+                  private int fpsCap = 30;
+                  private String gpu = "";
+                  private boolean isActivityRecreated = false;
+                  private volatile boolean installingRootFS = false;
+                  private volatile boolean creatingContainer = false;
+                  private volatile boolean launchInProgress = false;
+
+                  @Override
+                  protected void onCreate(Bundle savedInstanceState) {
+                      super.onCreate(savedInstanceState);
+                      isActivityRecreated = (savedInstanceState != null);
+                      prefs = getSharedPreferences("ac3_home", Context.MODE_PRIVATE);
+                      inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+                      fpsCap = prefs.getInt("fps_cap", 30);
+                      gpu = detectGpuSafe();
+
+                      LinearLayout root = new LinearLayout(this);
+                      root.setOrientation(LinearLayout.HORIZONTAL);
+                      root.setBackgroundColor(Color.parseColor("#0A0E14"));
+                      root.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+                      LinearLayout left = new LinearLayout(this);
+                      left.setOrientation(LinearLayout.VERTICAL);
+                      left.setGravity(Gravity.CENTER);
+                      LinearLayout.LayoutParams lpLeft = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f);
+                      lpLeft.rightMargin = dp(16);
+                      root.addView(left, lpLeft);
+
+                      ImageView hero = new ImageView(this);
+                      hero.setImageResource(R.drawable.ac3_hero);
+                      hero.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                      left.addView(hero, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+
+                      ScrollView scroll = new ScrollView(this);
+                      scroll.setFillViewport(true);
+                      root.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.15f));
+
+                      LinearLayout right = new LinearLayout(this);
+                      right.setOrientation(LinearLayout.VERTICAL);
+                      scroll.addView(right);
+
+                      right.addView(label("ASSASSIN'S CREED III", 11, "#D62828", true));
+                      right.addView(label("AC3 Standalone Launcher", 22, "#E6EDF3", true));
+
+                      statusView = label(buildStatusSummary(), 11, "#8B949E", false);
+                      right.addView(statusView);
+
+                      spacer(right, 10);
+
+                      LinearLayout folderCard = card();
+                      folderCard.addView(label("GAME FOLDER", 10, "#3A86FF", true));
+                      folderView = label(getSavedFolderLabel(), 13, "#E6EDF3", true);
+                      folderCard.addView(folderView);
+                      spacer(folderCard, 6);
+                      Button btnBrowse = styledBtn("Browse Game Folder", "#21262D", "#E6EDF3");
+                      btnBrowse.setOnClickListener(v -> openFolderPicker());
+                      folderCard.addView(btnBrowse);
+                      right.addView(folderCard);
+
+                      spacer(right, 8);
+
+                      LinearLayout hwCard = card();
+                      hwCard.addView(label("ENGINE & CONTROLLER", 10, "#2EC4B6", true));
+                      hwCard.addView(label("Direct AC3 launch via bundled Winlator engine", 11, "#E6EDF3", false));
+                      padView = label(getControllerSummary(), 11, "#E9C46A", false);
+                      hwCard.addView(padView);
+                      spacer(hwCard, 6);
+
+                      LinearLayout fpsRow = new LinearLayout(this);
+                      fpsRow.setOrientation(LinearLayout.HORIZONTAL);
+                      for (int idx = 0; idx < fpsValues.length; idx++) {
+                          final int val = fpsValues[idx];
+                          Button fb = styledBtn(val + " FPS", "#21262D", "#E6EDF3");
+                          fb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                          LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                          if (idx < fpsValues.length - 1) flp.rightMargin = dp(6);
+                          fb.setOnClickListener(v -> {
+                              fpsCap = val;
+                              prefs.edit().putInt("fps_cap", val).apply();
+                              updateFpsButtons();
+                              updateStatusText("FPS cap set to " + val + " FPS");
+                          });
+                          fpsButtons[idx] = fb;
+                          fpsRow.addView(fb, flp);
+                      }
+                      hwCard.addView(fpsRow);
+                      right.addView(hwCard);
+
+                      spacer(right, 10);
+
+                      btnPlay = styledBtn("PLAY ASSASSIN'S CREED III", "#D62828", "#FFFFFF");
+                      btnPlay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                      btnPlay.setOnClickListener(v -> launchEngine());
+                      right.addView(btnPlay, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+
+                      spacer(right, 6);
+
+                      Button btnEngine = styledBtn("Engine & Container Settings", "#161B22", "#8B949E");
+                      btnEngine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                      btnEngine.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
+                      right.addView(btnEngine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)));
+
+                      setContentView(root);
+                      updateFpsButtons();
+                  }
+
+                  @Override
+                  protected void onResume() {
+                      super.onResume();
+                      if (inputManager != null) {
+                          inputManager.registerInputDeviceListener(this, null);
+                      }
+                      if (padView != null) {
+                          padView.setText(getControllerSummary());
+                      }
+                      if (!installingRootFS && !creatingContainer) {
+                          launchInProgress = false;
                           setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
-                          if (c != null) {
-                              launchEngine();
-                          } else {
-                              updateStatusText("Container setup failed. Check free storage.");
-                              toast("Container setup failed. Check free storage.");
+                      }
+
+                      // Do not show exit prompt on ordinary activity recreation
+                      if (!isActivityRecreated) {
+                          long started = prefs.getLong("started_at", 0L);
+                          if (started > 0L) {
+                              prefs.edit().remove("started_at").apply();
+                              long elapsed = System.currentTimeMillis() - started;
+                              if (elapsed > 0L && elapsed < QUICK_EXIT_MS) {
+                                  new AlertDialog.Builder(this)
+                                      .setTitle("The game exited shortly after launch")
+                                      .setMessage("No automatic changes were made. Would you like to switch to a safer graphics profile for the next launch?")
+                                      .setPositiveButton("Use Safer Profile", (d, w) -> {
+                                          int maxSteps = AC3ProfileHelper.parseAdrenoModel(gpu) >= 610 ? 3 : 2;
+                                          int next = (prefs.getInt("step", 0) + 1) % maxSteps;
+                                          prefs.edit().putInt("step", next).apply();
+                                          updateStatusText(buildStatusSummary());
+                                      })
+                                      .setNegativeButton("Keep Current", null)
+                                      .show();
+                              }
                           }
-                      });
-                  } catch (JSONException e) {
-                      creatingContainer = false;
+                      }
+                      isActivityRecreated = false;
+                  }
+
+                  @Override
+                  protected void onPause() {
+                      if (inputManager != null) {
+                          inputManager.unregisterInputDeviceListener(this);
+                      }
+                      super.onPause();
+                  }
+
+                  @Override
+                  public void onInputDeviceAdded(int deviceId) {
+                      if (padView != null) padView.setText(getControllerSummary());
+                  }
+
+                  @Override
+                  public void onInputDeviceRemoved(int deviceId) {
+                      if (padView != null) padView.setText(getControllerSummary());
+                  }
+
+                  @Override
+                  public void onInputDeviceChanged(int deviceId) {
+                      if (padView != null) padView.setText(getControllerSummary());
+                  }
+
+                  private void openFolderPicker() {
+                      try {
+                          Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                          i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                          startActivityForResult(i, REQ_FOLDER);
+                      } catch (Exception e) {
+                          toast("No folder picker available: " + e.getMessage());
+                      }
+                  }
+
+                  @Override
+                  protected void onActivityResult(int req, int res, Intent data) {
+                      super.onActivityResult(req, res, data);
+                      if (req == REQ_FOLDER && res == RESULT_OK && data != null && data.getData() != null) {
+                          Uri uri = data.getData();
+                          try {
+                              getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                          } catch (Exception ignored) {}
+
+                          String docId;
+                          try {
+                              docId = DocumentsContract.getTreeDocumentId(uri);
+                          } catch (Exception e) {
+                              toast("Unsupported folder provider. Pick a local storage folder.");
+                              updateStatusText("Unsupported folder provider");
+                              return;
+                          }
+
+                          String resolved = AC3ProfileHelper.resolveStoragePathFromDocId(docId, Environment.getExternalStorageDirectory().getAbsolutePath());
+                          String name = docId.contains(":") ? docId.substring(docId.indexOf(':') + 1) : docId;
+                          File candidateDir = resolved == null ? null : new File(resolved);
+                          File exe = findReadableExecutable(candidateDir);
+
+                          if (candidateDir == null || !candidateDir.isDirectory() || !candidateDir.canRead()) {
+                              prefs.edit()
+                                  .putString("game_folder_uri", uri.toString())
+                                  .putString("game_folder_name", name.isEmpty() ? "Game Folder" : name)
+                                  .putString("game_folder_path", "")
+                                  .apply();
+                              folderView.setText(getSavedFolderLabel() + " (not directly readable)");
+                              updateStatusText("Selected location is not directly readable by Wine. Use local storage.");
+                              return;
+                          }
+
+                          prefs.edit()
+                              .putString("game_folder_uri", uri.toString())
+                              .putString("game_folder_name", name.isEmpty() ? "Game Folder" : name)
+                              .putString("game_folder_path", candidateDir.getAbsolutePath())
+                              .apply();
+                          folderView.setText(getSavedFolderLabel() + (exe != null ? " (AC3SP.exe verified)" : " (AC3SP.exe missing)"));
+                          updateStatusText(exe != null ? "Verified AC3SP.exe — ready to launch" : "Pick the exact folder containing AC3SP.exe");
+                      }
+                  }
+
+                  private boolean hasPersistedUriPermission(Uri uri) {
+                      for (UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+                          if (p.getUri().equals(uri) && p.isReadPermission()) return true;
+                      }
+                      return false;
+                  }
+
+                  private boolean hasStoragePermission() {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          return Environment.isExternalStorageManager();
+                      }
+                      return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+                  }
+
+                  private void requestStorageAccess() {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                          new AlertDialog.Builder(this)
+                              .setTitle("Storage Access Required")
+                              .setMessage("Enable All files access so the bundled Wine runtime can read your AC3SP.exe game folder.")
+                              .setPositiveButton("Open Settings", (d, w) -> {
+                                  try {
+                                      Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()));
+                                      startActivity(intent);
+                                  } catch (Exception e) {
+                                      startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                                  }
+                              })
+                              .setNegativeButton("Cancel", null)
+                              .show();
+                      } else {
+                          requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+                      }
+                  }
+
+                  public void onRootFSInstallFinished(boolean success, String errorMessage) {
+                      installingRootFS = false;
+                      if (isFinishing() || isDestroyed()) return;
                       setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
-                      updateStatusText("Container config error: " + e.getMessage());
-                  }
-              }
-
-              private void applyProfile(Container container) {
-                  int step = prefs.getInt("step", 0);
-                  String key = gpu + "|" + step;
-                  if (key.equals(container.getExtra("ac3_profile"))) return;
-                  container.setScreenSize(AC3ProfileHelper.chooseScreenSize(gpu, getRamGb(), step));
-                  container.setGraphicsDriver(AC3ProfileHelper.chooseDriver(gpu, step) + ",gladio");
-                  container.setBox64Preset(AC3ProfileHelper.chooseBox64Preset(step));
-                  container.putExtra("ac3_profile", key);
-              }
-
-              private File resolveGameDir() {
-                  String path = prefs.getString("game_folder_path", "");
-                  if (!path.isEmpty()) {
-                      File f = new File(path);
-                      if (f.isDirectory()) return f;
-                  }
-                  String saved = prefs.getString("game_folder_uri", null);
-                  if (saved == null) return null;
-                  try {
-                      String docId = DocumentsContract.getTreeDocumentId(Uri.parse(saved));
-                      String resolved = AC3ProfileHelper.resolveStoragePathFromDocId(docId, Environment.getExternalStorageDirectory().getAbsolutePath());
-                      return resolved == null ? null : new File(resolved);
-                  } catch (Exception ignored) {
-                      return null;
-                  }
-              }
-
-              private File findGameExecutable(File dir) {
-                  if (dir == null || !dir.isDirectory()) return null;
-                  File exact = new File(dir, "AC3SP.exe");
-                  if (exact.isFile()) return exact;
-                  File[] children = dir.listFiles();
-                  if (children == null) return null;
-                  for (File child : children) {
-                      if (child.isFile() && AC3ProfileHelper.isGameExecutableName(child.getName())) {
-                          return child;
+                      RootFS rootFS = RootFS.find(this);
+                      if (!success || !rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
+                          String msg = (errorMessage == null || errorMessage.isEmpty()) ? "RootFS installation failed. Check free storage." : errorMessage;
+                          updateStatusText(msg);
+                          toast(msg);
+                          return;
                       }
-                  }
-                  return null;
-              }
-
-              private String detectGpuSafe() {
-                  EGLDisplay display = EGL14.EGL_NO_DISPLAY;
-                  EGLContext context = EGL14.EGL_NO_CONTEXT;
-                  EGLSurface surface = EGL14.EGL_NO_SURFACE;
-                  try {
-                      display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
-                      if (display == EGL14.EGL_NO_DISPLAY) return "";
-                      int[] version = new int[2];
-                      if (!EGL14.eglInitialize(display, version, 0, version, 1)) return "";
-                      EGLConfig[] configs = new EGLConfig[1];
-                      int[] count = new int[1];
-                      EGL14.eglChooseConfig(display, new int[]{
-                          EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                          EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                          EGL14.EGL_NONE
-                      }, 0, configs, 0, 1, count, 0);
-                      if (count[0] == 0) return "";
-                      context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{
-                          EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
-                          EGL14.EGL_NONE
-                      }, 0);
-                      if (context == EGL14.EGL_NO_CONTEXT) return "";
-                      surface = EGL14.eglCreatePbufferSurface(display, configs[0], new int[]{
-                          EGL14.EGL_WIDTH, 1,
-                          EGL14.EGL_HEIGHT, 1,
-                          EGL14.EGL_NONE
-                      }, 0);
-                      if (surface == EGL14.EGL_NO_SURFACE) return "";
-                      if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return "";
-                      String name = GLES20.glGetString(GLES20.GL_RENDERER);
-                      return name == null ? "" : name;
-                  } catch (Exception ignored) {
-                      return "";
-                  } finally {
-                      if (display != EGL14.EGL_NO_DISPLAY) {
-                          EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
-                          if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
-                          if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
-                          EGL14.eglTerminate(display);
-                      }
-                  }
-              }
-
-              private long getAvailableInternalBytes() {
-                  try {
-                      StatFs stat = new StatFs(getFilesDir().getAbsolutePath());
-                      return stat.getAvailableBytes();
-                  } catch (Exception ignored) {
-                      return 0L;
-                  }
-              }
-
-              private String buildStatusSummary() {
-                  int step = prefs.getInt("step", 0);
-                  String driver = AC3ProfileHelper.chooseDriver(gpu, step).toUpperCase();
-                  String size = AC3ProfileHelper.chooseScreenSize(gpu, getRamGb(), step);
-                  return (gpu.isEmpty() ? "Unknown GPU" : gpu) + " • " + getRamGb() + " GB • " + driver + " " + size;
-              }
-
-              private String getSavedFolderLabel() {
-                  return prefs.getString("game_folder_name", "Tap Browse to pick your AC3 folder");
-              }
-
-              private void updateFpsButtons() {
-                  for (int idx = 0; idx < fpsValues.length; idx++) {
-                      Button fb = fpsButtons[idx];
-                      if (fb == null) continue;
-                      boolean selected = fpsValues[idx] == fpsCap;
-                      fb.setTextColor(Color.parseColor(selected ? "#0A0E14" : "#E6EDF3"));
-                      GradientDrawable gd = new GradientDrawable();
-                      gd.setColor(Color.parseColor(selected ? "#2EC4B6" : "#21262D"));
-                      gd.setCornerRadius(dp(8));
-                      fb.setBackground(gd);
-                  }
-              }
-
-              private void setPlayBusy(boolean busy, String labelText) {
-                  if (btnPlay == null) return;
-                  btnPlay.setEnabled(!busy);
-                  btnPlay.setAlpha(busy ? 0.65f : 1f);
-                  btnPlay.setText(labelText);
-              }
-
-              private void updateStatusText(String msg) {
-                  if (statusView != null) statusView.setText(msg);
-              }
-
-              @Override
-              public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
-                  super.onRequestPermissionsResult(req, perms, results);
-                  if (req == REQ_STORAGE && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                      updateStatusText("Runtime ready — starting AC3...");
                       launchEngine();
                   }
-              }
 
-              private String getControllerSummary() {
-                  int count = 0;
-                  String first = "";
-                  for (int id : InputDevice.getDeviceIds()) {
-                      InputDevice d = InputDevice.getDevice(id);
-                      if (d != null && !d.isVirtual()) {
-                          int s = d.getSources();
-                          boolean isPad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                              || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-                              || ((s & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD && d.isExternal());
-                          if (isPad) {
-                              count++;
-                              if (first.isEmpty()) first = d.getName();
+                  public void launchEngine() {
+                      if (isFinishing() || isDestroyed()) return;
+                      if (installingRootFS || creatingContainer || launchInProgress) return;
+
+                      if (!hasStoragePermission()) {
+                          requestStorageAccess();
+                          return;
+                      }
+
+                      File gameDir = resolveGameDir();
+                      File exeFile = findReadableExecutable(gameDir);
+                      if (gameDir == null || exeFile == null) {
+                          toast("Select a readable folder containing AC3SP.exe first");
+                          updateStatusText("Missing readable AC3SP.exe in selected folder");
+                          return;
+                      }
+
+                      RootFS rootFS = RootFS.find(this);
+                      if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
+                          long freeBytes = getAvailableInternalBytes();
+                          if (!AC3ProfileHelper.hasEnoughSpaceForRootFS(freeBytes)) {
+                              long freeMb = freeBytes / (1024L * 1024L);
+                              new AlertDialog.Builder(this)
+                                  .setTitle("Insufficient Storage")
+                                  .setMessage("At least 1.5 GB of free internal storage is required to install the runtime (found " + freeMb + " MB).")
+                                  .setPositiveButton("OK", null)
+                                  .show();
+                              return;
+                          }
+                          installingRootFS = true;
+                          setPlayBusy(true, "Installing Runtime...");
+                          updateStatusText("Installing bundled Wine/Box64 RootFS...");
+                          try {
+                              RootFSInstaller.install(this);
+                          } catch (Exception e) {
+                              onRootFSInstallFinished(false, "Runtime install error: " + e.getMessage());
+                          }
+                          return;
+                      }
+
+                      ContainerManager manager = new ContainerManager(this);
+                      Container container = null;
+                      for (Container c : manager.getContainers()) {
+                          if ("AC3".equals(c.getName())) {
+                              container = c;
+                              break;
+                          }
+                      }
+                      if (container == null) {
+                          createContainer(manager);
+                          return;
+                      }
+
+                      launchInProgress = true;
+                      setPlayBusy(true, "Starting AC3...");
+                      applyProfile(container);
+                      container.setDrives(AC3ProfileHelper.buildDrivesString(gameDir.getAbsolutePath(), Container.DEFAULT_DRIVES));
+                      container.setEnvVars(AC3ProfileHelper.applyFpsCapEnv(container.getEnvVars(), fpsCap));
+                      container.saveData();
+
+                      Intent i = new Intent(this, XServerDisplayActivity.class);
+                      i.putExtra("container_id", container.id);
+                      i.putExtra("exec_path", exeFile.getAbsolutePath());
+                      prefs.edit().putLong("started_at", System.currentTimeMillis()).apply();
+                      try {
+                          startActivity(i);
+                      } catch (Exception e) {
+                          launchInProgress = false;
+                          prefs.edit().remove("started_at").apply();
+                          setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
+                          toast("Failed to start engine: " + e.getMessage());
+                      }
+                  }
+
+                  private void createContainer(ContainerManager manager) {
+                      if (creatingContainer) return;
+                      creatingContainer = true;
+                      setPlayBusy(true, "Preparing Container...");
+                      updateStatusText("Creating AC3 container...");
+                      try {
+                          JSONObject data = new JSONObject();
+                          data.put("name", "AC3");
+                          data.put("startupSelection", Container.STARTUP_SELECTION_AGGRESSIVE);
+                          manager.createContainerAsync(data, c -> {
+                              creatingContainer = false;
+                              if (isFinishing() || isDestroyed()) return;
+                              setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
+                              if (c != null) {
+                                  launchEngine();
+                              } else {
+                                  updateStatusText("Container setup failed. Check free storage.");
+                                  toast("Container setup failed. Check free storage.");
+                              }
+                          });
+                      } catch (JSONException e) {
+                          creatingContainer = false;
+                          setPlayBusy(false, "PLAY ASSASSIN'S CREED III");
+                          updateStatusText("Container config error: " + e.getMessage());
+                      }
+                  }
+
+                  private void applyProfile(Container container) {
+                      int step = prefs.getInt("step", 0);
+                      String key = gpu + "|" + step;
+                      if (key.equals(container.getExtra("ac3_profile"))) return;
+                      container.setScreenSize(AC3ProfileHelper.chooseScreenSize(gpu, getRamGb(), step));
+                      container.setGraphicsDriver(AC3ProfileHelper.chooseDriver(gpu, step) + ",gladio");
+                      container.setBox64Preset(AC3ProfileHelper.chooseBox64Preset(step));
+                      container.putExtra("ac3_profile", key);
+                  }
+
+                  private File resolveGameDir() {
+                      String path = prefs.getString("game_folder_path", "");
+                      if (!path.isEmpty()) {
+                          File f = new File(path);
+                          if (f.isDirectory() && f.canRead()) return f;
+                      }
+                      String saved = prefs.getString("game_folder_uri", null);
+                      if (saved == null) return null;
+                      Uri uri = Uri.parse(saved);
+                      if (!hasPersistedUriPermission(uri)) return null;
+                      try {
+                          String docId = DocumentsContract.getTreeDocumentId(uri);
+                          String resolved = AC3ProfileHelper.resolveStoragePathFromDocId(docId, Environment.getExternalStorageDirectory().getAbsolutePath());
+                          if (resolved == null) return null;
+                          File f = new File(resolved);
+                          return (f.isDirectory() && f.canRead()) ? f : null;
+                      } catch (Exception ignored) {
+                          return null;
+                      }
+                  }
+
+                  private File findReadableExecutable(File dir) {
+                      if (dir == null || !dir.isDirectory() || !dir.canRead()) return null;
+                      File exact = new File(dir, "AC3SP.exe");
+                      if (exact.isFile() && exact.canRead()) return exact;
+                      File[] children = dir.listFiles();
+                      if (children == null) return null;
+                      for (File child : children) {
+                          if (child.isFile() && child.canRead() && AC3ProfileHelper.isGameExecutableName(child.getName())) {
+                              return child;
+                          }
+                      }
+                      return null;
+                  }
+
+                  private String detectGpuSafe() {
+                      EGLDisplay display = EGL14.EGL_NO_DISPLAY;
+                      EGLContext context = EGL14.EGL_NO_CONTEXT;
+                      EGLSurface surface = EGL14.EGL_NO_SURFACE;
+                      try {
+                          display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+                          if (display == EGL14.EGL_NO_DISPLAY) return "";
+                          int[] version = new int[2];
+                          if (!EGL14.eglInitialize(display, version, 0, version, 1)) return "";
+                          EGLConfig[] configs = new EGLConfig[1];
+                          int[] count = new int[1];
+                          EGL14.eglChooseConfig(display, new int[]{
+                              EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                              EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                              EGL14.EGL_NONE
+                          }, 0, configs, 0, 1, count, 0);
+                          if (count[0] == 0) return "";
+                          context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{
+                              EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
+                              EGL14.EGL_NONE
+                          }, 0);
+                          if (context == EGL14.EGL_NO_CONTEXT) return "";
+                          surface = EGL14.eglCreatePbufferSurface(display, configs[0], new int[]{
+                              EGL14.EGL_WIDTH, 1,
+                              EGL14.EGL_HEIGHT, 1,
+                              EGL14.EGL_NONE
+                          }, 0);
+                          if (surface == EGL14.EGL_NO_SURFACE) return "";
+                          if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return "";
+                          String name = GLES20.glGetString(GLES20.GL_RENDERER);
+                          return name == null ? "" : name;
+                      } catch (Exception ignored) {
+                          return "";
+                      } finally {
+                          if (display != EGL14.EGL_NO_DISPLAY) {
+                              EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                              if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
+                              if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context);
+                              EGL14.eglTerminate(display);
                           }
                       }
                   }
-                  return count > 0 ? "Manette ready: " + first + " (" + count + ")" : "Touch controls ready • Connect any Bluetooth/USB manette";
-              }
 
-              private int getRamGb() {
-                  ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                  am.getMemoryInfo(mi);
-                  return (int) Math.max(1, mi.totalMem / (1024L * 1024L * 1024L));
-              }
+                  private long getAvailableInternalBytes() {
+                      try {
+                          StatFs stat = new StatFs(getFilesDir().getAbsolutePath());
+                          return stat.getAvailableBytes();
+                      } catch (Exception ignored) {
+                          return 0L;
+                      }
+                  }
 
-              private int dp(int value) {
-                  return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
-              }
+                  private String buildStatusSummary() {
+                      int step = prefs.getInt("step", 0);
+                      String driver = AC3ProfileHelper.chooseDriver(gpu, step).toUpperCase();
+                      String size = AC3ProfileHelper.chooseScreenSize(gpu, getRamGb(), step);
+                      RootFS rootFS = RootFS.find(this);
+                      String fsState = (rootFS.isValid() && rootFS.getVersion() >= RootFSInstaller.LATEST_VERSION) ? "Runtime Ready" : "Runtime Not Installed";
+                      return (gpu.isEmpty() ? "Unknown GPU" : gpu) + " • " + getRamGb() + " GB • " + driver + " " + size + " • " + fsState;
+                  }
 
-              private TextView label(String text, int sp, String hex, boolean bold) {
-                  TextView tv = new TextView(this);
-                  tv.setText(text);
-                  tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-                  tv.setTextColor(Color.parseColor(hex));
-                  if (bold) tv.setTypeface(null, Typeface.BOLD);
-                  return tv;
-              }
+                  private String getSavedFolderLabel() {
+                      return prefs.getString("game_folder_name", "Tap Browse to pick your AC3 folder");
+                  }
 
-              private LinearLayout card() {
-                  LinearLayout ll = new LinearLayout(this);
-                  ll.setOrientation(LinearLayout.VERTICAL);
-                  ll.setPadding(dp(12), dp(10), dp(12), dp(10));
-                  GradientDrawable gd = new GradientDrawable();
-                  gd.setColor(Color.parseColor("#161B22"));
-                  gd.setCornerRadius(dp(10));
-                  gd.setStroke(dp(1), Color.parseColor("#21262D"));
-                  ll.setBackground(gd);
-                  return ll;
-              }
+                  private void updateFpsButtons() {
+                      for (int idx = 0; idx < fpsValues.length; idx++) {
+                          Button fb = fpsButtons[idx];
+                          if (fb == null) continue;
+                          boolean selected = fpsValues[idx] == fpsCap;
+                          fb.setTextColor(Color.parseColor(selected ? "#0A0E14" : "#E6EDF3"));
+                          GradientDrawable gd = new GradientDrawable();
+                          gd.setColor(Color.parseColor(selected ? "#2EC4B6" : "#21262D"));
+                          gd.setCornerRadius(dp(8));
+                          fb.setBackground(gd);
+                      }
+                  }
 
-              private Button styledBtn(String text, String bgHex, String fgHex) {
-                  Button b = new Button(this);
-                  b.setText(text);
-                  b.setTextColor(Color.parseColor(fgHex));
-                  b.setAllCaps(false);
-                  GradientDrawable gd = new GradientDrawable();
-                  gd.setColor(Color.parseColor(bgHex));
-                  gd.setCornerRadius(dp(8));
-                  b.setBackground(gd);
-                  return b;
-              }
+                  private void setPlayBusy(boolean busy, String labelText) {
+                      if (btnPlay == null) return;
+                      btnPlay.setEnabled(!busy);
+                      btnPlay.setAlpha(busy ? 0.65f : 1f);
+                      btnPlay.setText(labelText);
+                  }
 
-              private void spacer(LinearLayout parent, int heightDp) {
-                  View v = new View(this);
-                  v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(heightDp)));
-                  parent.addView(v);
-              }
+                  private void updateStatusText(String msg) {
+                      if (statusView != null) statusView.setText(msg);
+                  }
 
-              private void toast(String text) {
-                  Toast.makeText(this, text, Toast.LENGTH_LONG).show();
-              }
-          }
-          """, encoding="utf-8")
+                  @Override
+                  public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+                      super.onRequestPermissionsResult(req, perms, results);
+                      if (req == REQ_STORAGE && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                          launchEngine();
+                      }
+                  }
 
-          # 7. Patch RootFSInstaller.java safely (guarded callback on AC3HomeActivity)
+                  private String getControllerSummary() {
+                      int count = 0;
+                      String first = "";
+                      for (int id : InputDevice.getDeviceIds()) {
+                          InputDevice d = InputDevice.getDevice(id);
+                          if (d != null && !d.isVirtual()) {
+                              int s = d.getSources();
+                              boolean isPad = (s & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                                  || (s & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                                  || ((s & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD && d.isExternal());
+                              if (isPad) {
+                                  count++;
+                                  if (first.isEmpty()) first = d.getName();
+                              }
+                          }
+                      }
+                      return count > 0 ? "Controller ready: " + first + " (" + count + ")" : "Touch controls ready • Connect any Bluetooth/USB controller";
+                  }
+
+                  private int getRamGb() {
+                      ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+                      ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                      am.getMemoryInfo(mi);
+                      return (int) Math.max(1, mi.totalMem / (1024L * 1024L * 1024L));
+                  }
+
+                  private int dp(int value) {
+                      return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+                  }
+
+                  private TextView label(String text, int sp, String hex, boolean bold) {
+                      TextView tv = new TextView(this);
+                      tv.setText(text);
+                      tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+                      tv.setTextColor(Color.parseColor(hex));
+                      if (bold) tv.setTypeface(null, Typeface.BOLD);
+                      return tv;
+                  }
+
+                  private LinearLayout card() {
+                      LinearLayout ll = new LinearLayout(this);
+                      ll.setOrientation(LinearLayout.VERTICAL);
+                      ll.setPadding(dp(12), dp(10), dp(12), dp(10));
+                      GradientDrawable gd = new GradientDrawable();
+                      gd.setColor(Color.parseColor("#161B22"));
+                      gd.setCornerRadius(dp(10));
+                      gd.setStroke(dp(1), Color.parseColor("#21262D"));
+                      ll.setBackground(gd);
+                      return ll;
+                  }
+
+                  private Button styledBtn(String text, String bgHex, String fgHex) {
+                      Button b = new Button(this);
+                      b.setText(text);
+                      b.setTextColor(Color.parseColor(fgHex));
+                      b.setAllCaps(false);
+                      GradientDrawable gd = new GradientDrawable();
+                      gd.setColor(Color.parseColor(bgHex));
+                      gd.setCornerRadius(dp(8));
+                      b.setBackground(gd);
+                      return b;
+                  }
+
+                  private void spacer(LinearLayout parent, int heightDp) {
+                      View v = new View(this);
+                      v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(heightDp)));
+                      parent.addView(v);
+                  }
+
+                  private void toast(String text) {
+                      Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                  }
+              }
+          """).lstrip()
+          (java_root / "AC3HomeActivity.java").write_text(home_java, encoding="utf-8")
+
+          # 7. Patch RootFSInstaller.java cleanly to notify BOTH success and failure outcomes
           ri = java_root / "xenvironment/RootFSInstaller.java"
           t = ri.read_text(encoding="utf-8")
           a = "install(final MainActivity activity) {"
           b = "resetContainerRFSVersions(activity);"
+          fail_msg = "activity.runOnUiThread(() -> AppUtils.showToast(activity, R.string.unable_to_install_system_files));"
           assert a in t and b in t, "RootFSInstaller signature changed unexpectedly"
           t = t.replace(a, "install(final androidx.appcompat.app.AppCompatActivity activity) {", 1)
           t = t.replace(
               b,
-              b + " if (activity instanceof com.winlator.AC3HomeActivity) activity.runOnUiThread(((com.winlator.AC3HomeActivity)activity)::onRootFSInstallFinished);",
+              b + " if (activity instanceof com.winlator.AC3HomeActivity) activity.runOnUiThread(() -> ((com.winlator.AC3HomeActivity)activity).onRootFSInstallFinished(true, null));",
               1
           )
+          if fail_msg in t:
+              t = t.replace(
+                  fail_msg,
+                  fail_msg + " if (activity instanceof com.winlator.AC3HomeActivity) activity.runOnUiThread(() -> ((com.winlator.AC3HomeActivity)activity).onRootFSInstallFinished(false, \"Unable to install system files.\"));",
+                  1
+              )
           ri.write_text(t, encoding="utf-8")
 
           # 8. Switch LAUNCHER activity in AndroidManifest.xml to AC3HomeActivity + add MANAGE_EXTERNAL_STORAGE
@@ -882,7 +964,7 @@ jobs:
               mtxt,
               count=1
           )
-          ac3_act = """
+          ac3_act = textwrap.dedent("""
               <activity
                   android:name="com.winlator.AC3HomeActivity"
                   android:theme="@style/AppThemeFullscreenDark"
@@ -894,11 +976,19 @@ jobs:
                       <category android:name="android.intent.category.LAUNCHER" />
                   </intent-filter>
               </activity>
-          </application>"""
+          </application>""")
           mtxt = mtxt.replace("</application>", ac3_act, 1)
           mf.write_text(mtxt, encoding="utf-8")
-          print("Applied AC3 branding, icons, AC3ProfileHelper, tests, AC3HomeActivity, and manifest updates")
+          print("Generated all patched Java/test/manifest files cleanly.")
           PYEOF
+
+      - name: Verify generated Java regex escaping before compilation
+        run: |
+          echo "=== AC3ProfileHelper.java regex lines ==="
+          grep -nE 'Pattern\.compile|replaceAll' winlator_src/app/src/main/java/com/winlator/AC3ProfileHelper.java
+          grep -q 'adreno\\\\D\*(\\\\d{3,4})' winlator_src/app/src/main/java/com/winlator/AC3ProfileHelper.java || { echo "::error::ADRENO_PATTERN escaping invalid"; exit 1; }
+          grep -q '(\^|\\\\s+)DXVK_FRAME_RATE=' winlator_src/app/src/main/java/com/winlator/AC3ProfileHelper.java || { echo "::error::DXVK_FRAME_RATE regex escaping invalid"; exit 1; }
+          echo "Regex escaping verified."
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
