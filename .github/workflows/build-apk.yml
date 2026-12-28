@@ -28,17 +28,31 @@ jobs:
           yes | "$SDK_BIN" --licenses > /dev/null || true
           "$SDK_BIN" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Generate release keystore for signing
+        run: |
+          keytool -genkeypair -v -storetype PKCS12 \
+            -keystore "$RUNNER_TEMP/ac3-release.jks" \
+            -alias ac3launcher \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass ac3launcher -keypass ac3launcher \
+            -dname "CN=AC3Launcher, O=AC3, C=MA"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK
         working-directory: AC3Launcher
-        run: gradle assembleDebug --no-daemon --stacktrace
+        env:
+          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ac3-release.jks
+          RELEASE_KEYSTORE_PASSWORD: ac3launcher
+          RELEASE_KEY_ALIAS: ac3launcher
+          RELEASE_KEY_PASSWORD: ac3launcher
+        run: gradle assembleRelease --no-daemon --stacktrace
 
-      - name: Upload APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AC3Launcher-debug-apk
-          path: AC3Launcher/app/build/outputs/apk/debug/app-debug.apk
+          name: AC3Launcher-release-apk
+          path: AC3Launcher/app/build/outputs/apk/release/app-release.apk
