@@ -45,6 +45,9 @@ jobs:
               if gf.exists():
                   txt = gf.read_text(encoding="utf-8")
                   txt = re.sub(r"applicationId\s*[= ]*\s*\"[^\"]+\"", "applicationId \"com.ac3.launcher\"" if gf.name.endswith(".gradle") else "applicationId = \"com.ac3.launcher\"", txt)
+                  txt = re.sub(r"abiFilters\s+[^\n]+", "abiFilters \"arm64-v8a\"", txt)
+                  if "abiFilters" not in txt:
+                      txt = txt.replace("defaultConfig {", "defaultConfig {\n        ndk { abiFilters \"arm64-v8a\" }", 1)
                   gf.write_text(txt, encoding="utf-8")
           logo = Path("77488.jpg")
           if logo.exists():
@@ -84,7 +87,7 @@ jobs:
         working-directory: winlator_src
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease -Pandroid.ndk.abiFilters=arm64-v8a --no-daemon --stacktrace
 
       - name: Align & Sign Release APK
         run: |
