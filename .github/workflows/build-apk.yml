@@ -17,53 +17,23 @@ jobs:
 
       - name: Patch Kotlin fix, release signing & app icon
         run: |
-          python3 - << 'PYEOF'
+          python3 -c '
           from pathlib import Path
-          import os
-
+          import subprocess, sys
           root = Path("AC3Launcher")
-
-          # 1. Fix IntArray.mapNotNull compile error
           ctrl = root / "app/src/main/java/com/ac3/launcher/UniversalControllerManager.kt"
           txt = ctrl.read_text(encoding="utf-8")
-          txt = txt.replace(
-              "return InputDevice.getDeviceIds()\n            .mapNotNull { InputDevice.getDevice(it) }",
-              "return InputDevice.getDeviceIds()\n            .toList()\n            .mapNotNull { id -> InputDevice.getDevice(id) }"
-          )
+          txt = txt.replace("return InputDevice.getDeviceIds()\n            .mapNotNull { InputDevice.getDevice(it) }", "return InputDevice.getDeviceIds()\n            .toList()\n            .mapNotNull { id -> InputDevice.getDevice(id) }")
           ctrl.write_text(txt, encoding="utf-8")
-
-          # 2. Update app/build.gradle.kts with release signingConfig
           gradle_app = root / "app/build.gradle.kts"
           g = gradle_app.read_text(encoding="utf-8")
-          if 'signingConfigs {' not in g:
-              g = g.replace(
-                  '    buildTypes {',
-                  '''    signingConfigs {
-        create("release") {
-            val kp = System.getenv("RELEASE_KEYSTORE_PATH")
-            if (!kp.isNullOrBlank()) {
-                storeFile = file(kp)
-                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
-                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
-            }
-        }
-    }
-
-    buildTypes {'''
-              )
-              g = g.replace(
-                  'isMinifyEnabled = false',
-                  '''isMinifyEnabled = true
-            isShrinkResources = true
-            signingConfig = if (!System.getenv("RELEASE_KEYSTORE_PATH").isNullOrBlank()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")'''
-              )
+          if "signingConfigs {" not in g:
+              sc = "    signingConfigs {\n        create(\"release\") {\n            val kp = System.getenv(\"RELEASE_KEYSTORE_PATH\")\n            if (!kp.isNullOrBlank()) {\n                storeFile = file(kp)\n                storePassword = System.getenv(\"RELEASE_KEYSTORE_PASSWORD\")\n                keyAlias = System.getenv(\"RELEASE_KEY_ALIAS\")\n                keyPassword = System.getenv(\"RELEASE_KEY_PASSWORD\")\n            }\n        }\n    }\n\n    buildTypes {"
+              g = g.replace("    buildTypes {", sc, 1)
+              g = g.replace("isMinifyEnabled = false", "isMinifyEnabled = true\n            isShrinkResources = true\n            signingConfig = if (!System.getenv(\"RELEASE_KEYSTORE_PATH\").isNullOrBlank()) signingConfigs.getByName(\"release\") else signingConfigs.getByName(\"debug\")", 1)
               gradle_app.write_text(g, encoding="utf-8")
-
-          # 3. Generate launcher icons if 77488.jpg was uploaded
           logo = Path("77488.jpg")
           if logo.exists():
-              import subprocess, sys
               subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "Pillow"])
               from PIL import Image, ImageDraw
               res = root / "app/src/main/res"
@@ -88,19 +58,17 @@ jobs:
               fg.save(fg_dir / "ic_launcher_foreground.png", "PNG")
               anydpi = res / "mipmap-anydpi-v26"
               anydpi.mkdir(parents=True, exist_ok=True)
-              xml = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/ic_launcher_background"/><foreground android:drawable="@drawable/ic_launcher_foreground"/></adaptive-icon>\n'
+              xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\"><background android:drawable=\"@color/ic_launcher_background\"/><foreground android:drawable=\"@drawable/ic_launcher_foreground\"/></adaptive-icon>\n"
               (anydpi / "ic_launcher.xml").write_text(xml, encoding="utf-8")
               (anydpi / "ic_launcher_round.xml").write_text(xml, encoding="utf-8")
-              (res / "values/colors.xml").write_text('<?xml version="1.0" encoding="utf-8"?>\n<resources><color name="ic_launcher_background">#FFFFFF</color></resources>\n', encoding="utf-8")
+              (res / "values/colors.xml").write_text("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><color name=\"ic_launcher_background\">#FFFFFF</color></resources>\n", encoding="utf-8")
               manifest = root / "app/src/main/AndroidManifest.xml"
               mt = manifest.read_text(encoding="utf-8")
-              if 'android:icon=' not in mt:
-                  mt = mt.replace('android:label="@string/app_name"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"\n        android:label="@string/app_name"')
+              if "android:icon=" not in mt:
+                  mt = mt.replace("android:label=\"@string/app_name\"", "android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher_round\"\n        android:label=\"@string/app_name\"")
                   manifest.write_text(mt, encoding="utf-8")
               print("Launcher icons generated from 77488.jpg")
-          else:
-              print("77488.jpg not found, skipping icon generation")
-          PYEOF
+          '
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
