@@ -1,4 +1,4 @@
-name: Build AC3 Launcher APK
+name: Build Standalone AC3 Launcher APK
 
 on:
   push:
@@ -9,35 +9,55 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Checkout AC3Launcher repo
         uses: actions/checkout@v4
 
-      - name: Extract project zip
-        run: unzip -o AC3Launcher.zip
+      - name: Clone Winlator open-source engine (winlator-app)
+        run: |
+          git clone --depth 1 https://github.com/brunodev85/winlator-app.git winlator_src
+          ls -la winlator_src
+          ls -la winlator_src/app/src/main/
 
-      - name: Patch Kotlin fix, release signing & app icon
+      - name: Fetch pre-built Winlator 11.3 assets (rootfs, Turnip, Vortek, DXVK, Box64)
+        run: |
+          mkdir -p winlator_apk_tmp winlator_src/app/src/main/assets
+          curl -fL "https://github.com/brunodev85/winlator/releases/download/v11.3.0/Winlator_11.3.apk" -o winlator_apk_tmp/Winlator_11.3.apk
+          unzip -q -o winlator_apk_tmp/Winlator_11.3.apk "assets/*" -d winlator_apk_tmp/ || true
+          if [ -d winlator_apk_tmp/assets ]; then
+            cp -rn winlator_apk_tmp/assets/* winlator_src/app/src/main/assets/ || true
+          fi
+          rm -rf winlator_apk_tmp
+          ls -lh winlator_src/app/src/main/assets/ || true
+
+      - name: Rebrand to AC3 Launcher & inject uploaded logo (77488.jpg)
         run: |
           python3 -m venv /tmp/ac3py
           /tmp/ac3py/bin/pip install -q Pillow
           /tmp/ac3py/bin/python -c '
           from pathlib import Path
-          import subprocess, sys
-          root = Path("AC3Launcher")
-          ctrl = root / "app/src/main/java/com/ac3/launcher/UniversalControllerManager.kt"
-          txt = ctrl.read_text(encoding="utf-8")
-          txt = txt.replace("return InputDevice.getDeviceIds()\n            .mapNotNull { InputDevice.getDevice(it) }", "return InputDevice.getDeviceIds()\n            .toList()\n            .mapNotNull { id -> InputDevice.getDevice(id) }")
-          ctrl.write_text(txt, encoding="utf-8")
-          gradle_app = root / "app/build.gradle.kts"
-          g = gradle_app.read_text(encoding="utf-8")
-          if "signingConfigs {" not in g:
-              sc = "    signingConfigs {\n        create(\"release\") {\n            val kp = System.getenv(\"RELEASE_KEYSTORE_PATH\")\n            if (!kp.isNullOrBlank()) {\n                storeFile = file(kp)\n                storePassword = System.getenv(\"RELEASE_KEYSTORE_PASSWORD\")\n                keyAlias = System.getenv(\"RELEASE_KEY_ALIAS\")\n                keyPassword = System.getenv(\"RELEASE_KEY_PASSWORD\")\n            }\n        }\n    }\n\n    buildTypes {"
-              g = g.replace("    buildTypes {", sc, 1)
-              g = g.replace("isMinifyEnabled = false", "isMinifyEnabled = true\n            isShrinkResources = true\n            signingConfig = if (!System.getenv(\"RELEASE_KEYSTORE_PATH\").isNullOrBlank()) signingConfigs.getByName(\"release\") else signingConfigs.getByName(\"debug\")", 1)
-              gradle_app.write_text(g, encoding="utf-8")
+          import re
+          from PIL import Image, ImageDraw
+
+          root = Path("winlator_src")
+          res = root / "app/src/main/res"
+
+          # 1. Replace app name in strings.xml
+          for sf in res.rglob("strings.xml"):
+              txt = sf.read_text(encoding="utf-8", errors="ignore")
+              new_txt = re.sub(r"<string name=\"app_name\">.*?</string>", "<string name=\"app_name\">AC3 Launcher</string>", txt)
+              if new_txt != txt:
+                  sf.write_text(new_txt, encoding="utf-8")
+
+          # 2. Update applicationId so it installs as standalone AC3 Launcher
+          for gf in [root / "app/build.gradle", root / "app/build.gradle.kts"]:
+              if gf.exists():
+                  txt = gf.read_text(encoding="utf-8")
+                  txt = re.sub(r"applicationId\s*[= ]*\s*\"[^\"]+\"", "applicationId \"com.ac3.launcher\"" if gf.name.endswith(".gradle") else "applicationId = \"com.ac3.launcher\"", txt)
+                  gf.write_text(txt, encoding="utf-8")
+
+          # 3. Replace all launcher icons with 77488.jpg
           logo = Path("77488.jpg")
           if logo.exists():
-              from PIL import Image, ImageDraw
-              res = root / "app/src/main/res"
               img = Image.open(logo).convert("RGBA")
               w, h = img.size
               side = min(w, h)
@@ -52,23 +72,12 @@ jobs:
                   rnd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
                   rnd.paste(r, (0, 0), mask)
                   rnd.save(d / "ic_launcher_round.png", "PNG")
-              fg_dir = res / "drawable"
-              fg_dir.mkdir(parents=True, exist_ok=True)
               fg = Image.new("RGBA", (432, 432), (255, 255, 255, 255))
               fg.paste(sq.resize((288, 288), Image.Resampling.LANCZOS), (72, 72))
-              fg.save(fg_dir / "ic_launcher_foreground.png", "PNG")
-              anydpi = res / "mipmap-anydpi-v26"
-              anydpi.mkdir(parents=True, exist_ok=True)
-              xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\"><background android:drawable=\"@color/ic_launcher_background\"/><foreground android:drawable=\"@drawable/ic_launcher_foreground\"/></adaptive-icon>\n"
-              (anydpi / "ic_launcher.xml").write_text(xml, encoding="utf-8")
-              (anydpi / "ic_launcher_round.xml").write_text(xml, encoding="utf-8")
-              (res / "values/colors.xml").write_text("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources><color name=\"ic_launcher_background\">#FFFFFF</color></resources>\n", encoding="utf-8")
-              manifest = root / "app/src/main/AndroidManifest.xml"
-              mt = manifest.read_text(encoding="utf-8")
-              if "android:icon=" not in mt:
-                  mt = mt.replace("android:label=\"@string/app_name\"", "android:icon=\"@mipmap/ic_launcher\"\n        android:roundIcon=\"@mipmap/ic_launcher_round\"\n        android:label=\"@string/app_name\"")
-                  manifest.write_text(mt, encoding="utf-8")
-              print("Launcher icons generated from 77488.jpg")
+              for name in ["ic_launcher_foreground.png", "ic_launcher_fg.png"]:
+                  for target in res.rglob(name):
+                      fg.save(target, "PNG")
+              print("Replaced icons with 77488.jpg")
           '
 
       - name: Set up JDK 17
@@ -77,38 +86,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK 35, Build Tools, NDK & CMake
+      - name: Accept Android SDK licenses
         run: |
           SDK_BIN=$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | head -n 1)
-          echo "Using sdkmanager: $SDK_BIN"
           yes | "$SDK_BIN" --licenses > /dev/null || true
-          "$SDK_BIN" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Generate release keystore for signing
+      - name: Build Standalone AC3 Launcher APK
+        working-directory: winlator_src
         run: |
-          keytool -genkeypair -v -storetype PKCS12 \
-            -keystore "$RUNNER_TEMP/ac3-release.jks" \
-            -alias ac3launcher \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass ac3launcher -keypass ac3launcher \
-            -dname "CN=AC3Launcher, O=AC3, C=MA"
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace || ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Build Signed Release APK
-        working-directory: AC3Launcher
-        env:
-          RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/ac3-release.jks
-          RELEASE_KEYSTORE_PASSWORD: ac3launcher
-          RELEASE_KEY_ALIAS: ac3launcher
-          RELEASE_KEY_PASSWORD: ac3launcher
-        run: gradle assembleRelease --no-daemon --stacktrace
-
-      - name: Upload Release APK artifact
+      - name: Upload Standalone APK
         uses: actions/upload-artifact@v4
         with:
-          name: AC3Launcher-release-apk
-          path: AC3Launcher/app/build/outputs/apk/release/app-release.apk
+          name: AC3Launcher-standalone-apk
+          path: winlator_src/app/build/outputs/apk/**/*.apk
