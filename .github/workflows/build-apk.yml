@@ -17,7 +17,9 @@ jobs:
 
       - name: Patch Kotlin fix, release signing & app icon
         run: |
-          python3 -c '
+          python3 -m venv /tmp/ac3py
+          /tmp/ac3py/bin/pip install -q Pillow
+          /tmp/ac3py/bin/python -c '
           from pathlib import Path
           import subprocess, sys
           root = Path("AC3Launcher")
@@ -34,7 +36,6 @@ jobs:
               gradle_app.write_text(g, encoding="utf-8")
           logo = Path("77488.jpg")
           if logo.exists():
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "Pillow"])
               from PIL import Image, ImageDraw
               res = root / "app/src/main/res"
               img = Image.open(logo).convert("RGBA")
