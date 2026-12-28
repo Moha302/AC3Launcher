@@ -14,7 +14,9 @@ jobs:
 
       - name: Clone Winlator open-source engine (winlator-app)
         run: |
-          git clone --depth 1 https://github.com/brunodev85/winlator-app.git winlator_src
+          git init -q winlator_src
+          git -C winlator_src fetch -q --depth 1 https://github.com/brunodev85/winlator-app.git 94a5a4ee02a775705d421fa45f05110baf4bcf0d
+          git -C winlator_src checkout -q FETCH_HEAD
 
       - name: Fetch pre-built Winlator 11.3 assets (rootfs, Turnip, Vortek, DXVK, Box64)
         run: |
@@ -46,12 +48,7 @@ jobs:
               if new_txt != txt:
                   sf.write_text(new_txt, encoding="utf-8")
 
-          # 2. Update applicationId + force arm64-v8a
-          gf = root / "app/build.gradle"
-          if gf.exists():
-              txt = gf.read_text(encoding="utf-8")
-              txt = re.sub(r"applicationId\s+\"[^\"]+\"", "applicationId \"com.ac3.launcher\"", txt)
-              gf.write_text(txt, encoding="utf-8")
+          # 2. Keep applicationId com.winlator: the engine hardcodes /data/data/com.winlator paths
 
           # 3. Replace ALL launcher icons AND remove/override adaptive icon XMLs so 77488.jpg always shows
           logo = Path("77488.jpg")
@@ -102,10 +99,21 @@ jobs:
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.graphics.drawable.GradientDrawable;
-          import android.hardware.input.InputManager;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
+          import android.widget.Toast;
+          import android.opengl.*;
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import org.json.JSONException;
+          import org.json.JSONObject;
+          import com.winlator.xenvironment.RootFSInstaller;
+          import java.io.File;
+          import com.winlator.container.Container;
+          import com.winlator.container.ContainerManager;
+          import com.winlator.xenvironment.RootFS;
           import android.provider.DocumentsContract;
           import android.view.Gravity;
           import android.view.InputDevice;
@@ -116,24 +124,21 @@ jobs:
           import android.widget.ScrollView;
           import android.widget.TextView;
 
-          public class AC3HomeActivity extends Activity {
+          public class AC3HomeActivity extends androidx.appcompat.app.AppCompatActivity {
               private static final int REQ_FOLDER = 1001;
               private SharedPreferences prefs;
               private TextView statusView;
               private TextView folderView;
               private TextView padView;
               private int fpsCap = 30;
-              private String selectedDriver;
+              
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   prefs = getSharedPreferences("ac3_home", Context.MODE_PRIVATE);
                   fpsCap = prefs.getInt("fps_cap", 30);
-
-                  String hw = (Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE).toLowerCase();
-                  boolean isQualcomm = hw.contains("qualcomm") || hw.contains("qcom") || hw.contains("snapdragon") || hw.contains("sm");
-                  selectedDriver = isQualcomm ? "Turnip + DXVK 2.x (Adreno)" : "Vortek + DXVK 1.10.3 (Mali)";
+                  gpu = detectGpu();
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.HORIZONTAL);
@@ -167,9 +172,10 @@ jobs:
                   right.addView(eyebrow);
 
                   TextView title = label("AC3 Standalone Launcher", 26, "#E6EDF3", true);
+                  title.setOnLongClickListener(v -> { startActivity(new Intent(this, MainActivity.class)); return true; });
                   right.addView(title);
 
-                  statusView = label("Auto-tuned: " + selectedDriver + "  •  " + getRamGb() + " GB RAM", 12, "#8B949E", false);
+                  statusView = label((gpu.isEmpty() ? "Unknown GPU" : gpu) + "  •  " + getRamGb() + " GB  •  " + driver() + " " + screenSize(), 12, "#8B949E", false);
                   right.addView(statusView);
 
                   spacer(right, 16);
@@ -177,7 +183,7 @@ jobs:
                   // Folder card
                   LinearLayout folderCard = card();
                   folderCard.addView(label("GAME FOLDER", 10, "#3A86FF", true));
-                  String savedName = prefs.getString("game_folder_name", "Tap Browse to pick AC3 folder");
+                  String savedName = prefs.getString("game_folder_name", "Tap Browse to pick your AC3 folder");
                   folderView = label(savedName, 14, "#E6EDF3", true);
                   folderCard.addView(folderView);
                   spacer(folderCard, 8);
@@ -194,7 +200,7 @@ jobs:
                   // Hardware & Controllers card
                   LinearLayout hwCard = card();
                   hwCard.addView(label("ENGINE & MANETTE", 10, "#2EC4B6", true));
-                  hwCard.addView(label("Mode: Direct Game Launch (No full PC desktop)", 12, "#E6EDF3", false));
+                  hwCard.addView(label("Boots straight into the game", 12, "#E6EDF3", false));
                   padView = label(getControllerSummary(), 12, "#E9C46A", false);
                   hwCard.addView(padView);
                   spacer(hwCard, 8);
@@ -222,13 +228,21 @@ jobs:
                   btnPlay.setOnClickListener(v -> launchEngine());
                   right.addView(btnPlay);
 
-                  spacer(right, 10);
-
-                  Button btnEngine = styledBtn("ENGINE & CONTAINER SETTINGS", "#161B22", "#8B949E");
-                  btnEngine.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
-                  right.addView(btnEngine);
-
                   setContentView(root);
+                  long started = prefs.getLong("started", 0);
+                  prefs.edit().remove("started").apply();
+                  if (started > 0 && System.currentTimeMillis() - started < 180000) {
+                      new android.app.AlertDialog.Builder(this)
+                          .setTitle("Did the game fail?")
+                          .setMessage("Use a safer setup on the next launch?")
+                          .setPositiveButton("Try safer", (d, w) -> {
+                              int next = (prefs.getInt("step", 0) + 1) % (adrenoModel() > 0 ? 3 : 2);
+                              prefs.edit().putInt("step", next).apply();
+                              recreate();
+                          })
+                          .setNegativeButton("No, it was fine", null)
+                          .show();
+                  }
               }
 
               @Override
@@ -253,15 +267,119 @@ jobs:
                   }
               }
 
-              private void launchEngine() {
-                  // Open Winlator's built-in engine directly inside this same APK
-                  Intent i = new Intent(this, XServerDisplayActivity.class);
-                  i.putExtra("ac3_fps_cap", fpsCap);
-                  try {
-                      startActivity(i);
-                  } catch (Exception e) {
-                      startActivity(new Intent(this, MainActivity.class));
+              private static final int REQ_STORAGE = 1002;
+              private boolean busy;
+
+              public void launchEngine() {
+                  if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE, Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+                      return;
                   }
+                  File gameDir = gameDir();
+                  if (gameDir == null) { toast("Pick the folder that contains AC3SP.exe"); return; }
+                  RootFS rootFS = RootFS.find(this);
+                  if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
+                      RootFSInstaller.install(this);
+                      return;
+                  }
+                  ContainerManager manager = new ContainerManager(this);
+                  Container container = null;
+                  for (Container c : manager.getContainers()) if (c.getName().equals("AC3")) container = c;
+                  if (container == null) { createContainer(manager); return; }
+                  applyProfile(container);
+                  container.setDrives("G:" + gameDir.getPath() + Container.DEFAULT_DRIVES);
+                  String env = container.getEnvVars().replaceAll(" *DXVK_FRAME_RATE=[0-9]+", "");
+                  container.setEnvVars((env + " DXVK_FRAME_RATE=" + fpsCap).trim());
+                  container.saveData();
+                  Intent i = new Intent(this, XServerDisplayActivity.class);
+                  i.putExtra("container_id", container.id);
+                  i.putExtra("exec_path", new File(gameDir, "AC3SP.exe").getPath());
+                  prefs.edit().putLong("started", System.currentTimeMillis()).apply();
+                  startActivity(i);
+              }
+
+              private void createContainer(ContainerManager manager) {
+                  if (busy) return;
+                  busy = true;
+                  toast("Setting up AC3, please wait");
+                  try {
+                      JSONObject data = new JSONObject();
+                      data.put("name", "AC3");
+                      
+                      data.put("startupSelection", Container.STARTUP_SELECTION_AGGRESSIVE);
+                      
+                      manager.createContainerAsync(data, c -> {
+                          busy = false;
+                          if (c != null) launchEngine(); else toast("Setup failed. Check free storage");
+                      });
+                  } catch (JSONException e) { busy = false; }
+              }
+
+              private String gpu = "";
+
+              private String detectGpu() {
+                  EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+                  int[] v = new int[2];
+                  if (!EGL14.eglInitialize(display, v, 0, v, 1)) return "";
+                  EGLConfig[] configs = new EGLConfig[1];
+                  int[] count = new int[1];
+                  EGL14.eglChooseConfig(display, new int[]{EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE}, 0, configs, 0, 1, count, 0);
+                  if (count[0] == 0) return "";
+                  EGLContext context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+                  EGLSurface surface = EGL14.eglCreatePbufferSurface(display, configs[0], new int[]{EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+                  EGL14.eglMakeCurrent(display, surface, surface, context);
+                  String name = GLES20.glGetString(GLES20.GL_RENDERER);
+                  EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                  EGL14.eglDestroySurface(display, surface);
+                  EGL14.eglDestroyContext(display, context);
+                  return name == null ? "" : name;
+              }
+
+              private int adrenoModel() {
+                  if (!gpu.contains("Adreno")) return 0;
+                  String digits = gpu.replaceAll("[^0-9]", "");
+                  return digits.isEmpty() ? 0 : Integer.parseInt(digits);
+              }
+
+              private String screenSize() {
+                  int m = adrenoModel();
+                  if (prefs.getInt("step", 0) > 0 || m < 640) return "800x600";
+                  boolean flagship = (m >= 730 && m < 800) || m >= 825;
+                  return flagship && getRamGb() >= 7 ? "1280x720" : "960x544";
+              }
+
+              private String driver() {
+                  boolean turnip = adrenoModel() >= 610;
+                  if (prefs.getInt("step", 0) == 2) turnip = !turnip;
+                  return turnip ? "turnip" : "vortek";
+              }
+
+              private void applyProfile(Container container) {
+                  String key = gpu + "|" + prefs.getInt("step", 0);
+                  if (key.equals(container.getExtra("ac3_profile"))) return;
+                  container.setScreenSize(screenSize());
+                  container.setGraphicsDriver(driver() + ",gladio");
+                  container.setBox64Preset(prefs.getInt("step", 0) == 0 ? "INTERMEDIATE" : "STABILITY");
+                  container.putExtra("ac3_profile", key);
+              }
+
+              private File gameDir() {
+                  String saved = prefs.getString("game_folder_uri", null);
+                  if (saved == null) return null;
+                  String docId = DocumentsContract.getTreeDocumentId(Uri.parse(saved));
+                  if (!docId.startsWith("primary:")) return null;
+                  File dir = new File(Environment.getExternalStorageDirectory(), docId.substring(8));
+                  return new File(dir, "AC3SP.exe").isFile() ? dir : null;
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+                  super.onRequestPermissionsResult(req, perms, results);
+                  if (req == REQ_STORAGE && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) launchEngine();
+              }
+
+              private void toast(String text) {
+                  Toast.makeText(this, text, Toast.LENGTH_LONG).show();
               }
 
               private String getControllerSummary() {
@@ -328,6 +446,16 @@ jobs:
           }
           """, encoding="utf-8")
 
+          # Let the home screen run the first-time install itself, then continue to the game
+          ri = java_root / "xenvironment/RootFSInstaller.java"
+          t = ri.read_text(encoding="utf-8")
+          a = "install(final MainActivity activity) {"
+          b = "resetContainerRFSVersions(activity);"
+          assert a in t and b in t, "RootFSInstaller changed"
+          t = t.replace(a, "install(final androidx.appcompat.app.AppCompatActivity activity) {", 1)
+          t = t.replace(b, b + " if (activity instanceof com.winlator.AC3HomeActivity) activity.runOnUiThread(((com.winlator.AC3HomeActivity)activity)::launchEngine);", 1)
+          ri.write_text(t, encoding="utf-8")
+
           # 5. Switch LAUNCHER activity in AndroidManifest.xml to AC3HomeActivity (keeping MainActivity accessible inside)
           mf = root / "app/src/main/AndroidManifest.xml"
           mtxt = mf.read_text(encoding="utf-8")
@@ -341,6 +469,7 @@ jobs:
           ac3_act = """
               <activity
                   android:name="com.winlator.AC3HomeActivity"
+                  android:theme="@style/AppThemeFullscreenDark"
                   android:exported="true"
                   android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|uiMode">
@@ -361,6 +490,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Accept Android SDK licenses
         run: |
           SDK_BIN=$(command -v sdkmanager || ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager | head -n 1)
@@ -369,14 +501,16 @@ jobs:
       - name: Build Release APK (arm64-v8a only, no debug fallback)
         working-directory: winlator_src
         run: |
-          echo "" >> app/build.gradle
-          echo 'android.defaultConfig.ndk.abiFilters.clear()' >> app/build.gradle
-          echo 'android.defaultConfig.ndk.abiFilters.add("arm64-v8a")' >> app/build.gradle
-          echo 'android.buildTypes.release.ndk.abiFilters.clear()' >> app/build.gradle
-          echo 'android.buildTypes.release.ndk.abiFilters.add("arm64-v8a")' >> app/build.gradle
-          echo 'android.splits.abi.enable = false' >> app/build.gradle
+          cat >> app/build.gradle << 'EOF'
+
+          android.buildTypes.release {
+              minifyEnabled true
+              proguardFiles android.getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+              ndk { abiFilters 'arm64-v8a' }
+          }
+          EOF
           chmod +x gradlew
-          ./gradlew assembleRelease -x configureCMakeRelWithDebInfo[armeabi-v7a] --no-daemon --stacktrace || ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease --build-cache --stacktrace
 
       - name: Align & Sign Release APK
         run: |
