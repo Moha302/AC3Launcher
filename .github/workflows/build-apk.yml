@@ -115,7 +115,6 @@ jobs:
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
           import android.widget.TextView;
-          import com.ac3.launcher.R;
 
           public class AC3HomeActivity extends Activity {
               private static final int REQ_FOLDER = 1001;
