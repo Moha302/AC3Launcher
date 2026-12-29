@@ -155,6 +155,14 @@ jobs:
       - name: Build GameNative APK (modern ARM64)
         working-directory: upstream
         run: |
+          if [ -f local.defaults.properties ]; then
+            cp local.defaults.properties local.properties
+          else
+            : > local.properties
+          fi
+          grep -q '^sdk.dir=' local.properties || echo "sdk.dir=$ANDROID_HOME" >> local.properties
+          echo "local.properties keys:"
+          cut -d= -f1 local.properties || true
           chmod +x gradlew
           echo "=== Available Android SDK / NDK ==="
           ls -la "$ANDROID_HOME/ndk" 2>/dev/null || true
