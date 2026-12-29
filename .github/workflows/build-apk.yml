@@ -77,12 +77,20 @@ jobs:
           res_dir = os.path.join("upstream", "app", "src", "main", "res")
           assert os.path.isdir(res_dir), f"Missing res dir: {res_dir}"
 
+          # Discover all ic_launcher* resource stems before removing any files
+          icon_stems = {"ic_launcher", "ic_launcher_round", "ic_launcher_alt"}
+          for path in glob.glob(os.path.join("upstream", "app", "src", "*", "res", "mipmap*", "ic_launcher*.*")):
+              stem = os.path.splitext(os.path.basename(path))[0]
+              if stem not in ("ic_launcher_background", "ic_launcher_foreground", "ic_launcher_monochrome"):
+                  icon_stems.add(stem)
+          print("Icon stems to generate:", sorted(icon_stems))
+
           # Remove adaptive icon XMLs so Android 8+ shows 77742.jpg directly
           for xml_path in glob.glob(os.path.join(res_dir, "mipmap-anydpi*", "ic_launcher*.xml")):
               print("Removing adaptive icon XML:", xml_path)
               os.remove(xml_path)
 
-          # Replace all mipmap launcher PNG/WEBP icons
+          # Replace all mipmap launcher PNG/WEBP icons for every discovered stem
           sizes = {
               "mipmap-mdpi": 48,
               "mipmap-hdpi": 72,
@@ -97,8 +105,8 @@ jobs:
               for existing in glob.glob(os.path.join(d, "ic_launcher*.*")):
                   if existing.endswith(".webp") or existing.endswith(".png"):
                       os.remove(existing)
-              for name in ("ic_launcher.png", "ic_launcher_round.png"):
-                  out = os.path.join(d, name)
+              for stem in sorted(icon_stems):
+                  out = os.path.join(d, f"{stem}.png")
                   resized.save(out, "PNG")
                   print("Wrote icon:", out, px)
 
