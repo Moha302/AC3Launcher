@@ -623,7 +623,16 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         }
     }
 
-    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    private fun toast(msg: String) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                AlertDialog.Builder(this)
+                    .setMessage(msg)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
 
     override fun onResume() {
         super.onResume()
