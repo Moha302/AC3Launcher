@@ -403,14 +403,16 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             return
         }
         val dir = File(folderPath)
-        if (!dir.isDirectory || findAc3Exe(dir) == null) {
+        val exeFile = if (dir.isDirectory) findAc3Exe(dir) else null
+        if (exeFile == null) {
             showAlert("Saved AC3 folder is missing or AC3SP.exe is inaccessible. Please re-select the folder.")
             return
         }
-        prepareAndLaunch(GameSource.CUSTOM_GAME, savedAppId)
+        val exeRelPath = exeFile.relativeTo(dir).path.replace(File.separatorChar, '/')
+        prepareAndLaunch(GameSource.CUSTOM_GAME, savedAppId, exeRelPath)
     }
 
-    private fun prepareAndLaunch(source: GameSource, appIdInt: Int) {
+    private fun prepareAndLaunch(source: GameSource, appIdInt: Int, exeRelPath: String) {
         launching = true
         btnPlay.isEnabled = false
         btnPlay.text = "PREPARING..."
@@ -421,7 +423,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         scope.launch {
             try {
                 val configStatus = withContext(Dispatchers.IO) {
-                    applyConfigToContainer(fullAppId, safeMode)
+                    applyConfigToContainer(fullAppId, safeMode, exeRelPath)
                 }
                 tvConfigStatus.text = configStatus
 
@@ -429,6 +431,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
                     action = ACTION_LAUNCH_GAME
                     putExtra(EXTRA_APP_ID, appIdInt)
                     putExtra(EXTRA_GAME_SOURCE, source.name)
+                    putExtra("exe", exeRelPath)
                 }
                 startActivity(intent)
             } catch (e: Exception) {
@@ -441,8 +444,9 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         }
     }
 
-    private suspend fun applyConfigToContainer(fullAppId: String, safeMode: Boolean): String {
+    private suspend fun applyConfigToContainer(fullAppId: String, safeMode: Boolean, exeRelPath: String): String {
         val container = ContainerUtils.getOrCreateContainer(this, fullAppId)
+        container.executablePath = exeRelPath
         if (safeMode) {
             container.screenSize = "1280x720"
             container.envVars = setFpsCap(container.envVars, 30)
