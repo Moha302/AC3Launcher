@@ -23,13 +23,12 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.gamenative.data.GameSource
-import app.gamenative.service.ubisoft.UbisoftAuthManager
-import app.gamenative.ui.screen.auth.UbisoftOAuthActivity
 import app.gamenative.utils.BestConfigService
 import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.CustomGameScanner
@@ -50,12 +49,11 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     private var inputManager: InputManager? = null
 
     private lateinit var tvFolderStatus: TextView
-    private lateinit var tvUbisoftStatus: TextView
     private lateinit var tvConfigStatus: TextView
     private lateinit var tvControllerStatus: TextView
     private lateinit var switchSafeMode: Switch
     private lateinit var btnPlay: Button
-    private lateinit var btnUbisoft: Button
+    private lateinit var btnFolder: Button
 
     @Volatile
     private var launching = false
@@ -82,41 +80,41 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     private fun buildLandscapeUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            fitsSystemWindows = true
             setBackgroundColor(Color.parseColor("#0B0F14"))
-            setPadding(dp(18f), dp(14f), dp(18f), dp(14f))
+            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
         }
 
-        val leftCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-        }
+        // Left column: AC3 hero artwork
         val banner = ImageView(this).apply {
             val resId = resources.getIdentifier("ac3_banner", "drawable", packageName)
             if (resId != 0) setImageResource(resId)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = roundedBg("#161D26", 14f, "#2A3646")
+            background = roundedBg("#161D26", 12f, "#2A3646")
             clipToOutline = true
         }
-        leftCol.addView(
-            banner,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
         root.addView(
-            leftCol,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f).apply {
-                rightMargin = dp(16f)
+            banner,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.9f).apply {
+                rightMargin = dp(14f)
             }
         )
 
+        // Right column: scrollable so every control stays visible on short landscape screens
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
         val rightCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2f), 0, dp(4f))
         }
 
         val title = TextView(this).apply {
             text = "ASSASSIN'S CREED III"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTypeface(Typeface.DEFAULT_BOLD)
         }
         rightCol.addView(title)
@@ -124,12 +122,13 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         val subtitle = TextView(this).apply {
             text = deviceSummary()
             setTextColor(Color.parseColor("#9FB0C4"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
         }
         rightCol.addView(
             subtitle,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10f)
+                bottomMargin = dp(8f)
             }
         )
 
@@ -137,54 +136,44 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             text = "PLAY"
             isAllCaps = false
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTypeface(Typeface.DEFAULT_BOLD)
-            background = roundedBg("#B31B1B", 12f, "#E04848")
+            background = roundedBg("#B31B1B", 10f, "#E04848")
             setOnClickListener { onPlayClicked() }
         }
         rightCol.addView(
             btnPlay,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48f)).apply {
-                bottomMargin = dp(10f)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)).apply {
+                bottomMargin = dp(8f)
             }
         )
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#131A23", 12f, "#243142")
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = roundedBg("#131A23", 10f, "#243142")
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
         }
         tvFolderStatus = addInfoRow(card, "GAME FOLDER", "Not selected")
-        tvUbisoftStatus = addInfoRow(card, "UBISOFT CONNECT", "Not signed in")
-        tvConfigStatus = addInfoRow(card, "GRAPHICS CONFIG", "Pending (BestConfigService)")
+        tvConfigStatus = addInfoRow(card, "GRAPHICS CONFIG", "Auto (BestConfigService)")
         tvControllerStatus = addInfoRow(card, "CONTROLLER", "Checking...")
         rightCol.addView(
             card,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10f)
+                bottomMargin = dp(8f)
             }
         )
 
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        val btnFolder = secondaryButton("Select Folder").apply {
+        btnFolder = Button(this).apply {
+            text = "Select Game Folder"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#EAF0F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = roundedBg("#1C2633", 10f, "#2F4054")
             setOnClickListener { requestStorageAndPickFolder() }
         }
-        actionRow.addView(
-            btnFolder,
-            LinearLayout.LayoutParams(0, dp(42f), 1f).apply { rightMargin = dp(6f) }
-        )
-
-        btnUbisoft = secondaryButton("Ubisoft Sign-In").apply {
-            setOnClickListener { openUbisoftSignIn() }
-        }
-        actionRow.addView(
-            btnUbisoft,
-            LinearLayout.LayoutParams(0, dp(42f), 1f).apply { leftMargin = dp(6f) }
-        )
         rightCol.addView(
-            actionRow,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            btnFolder,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40f)).apply {
                 bottomMargin = dp(8f)
             }
         )
@@ -193,10 +182,10 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedBg("#131A23", 10f, "#243142")
-            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
         }
         val safeLabel = TextView(this).apply {
-            text = "Safe mode (1280x720, 30 FPS cap, defaults)"
+            text = "Safe mode (1280x720, 30 FPS cap)"
             setTextColor(Color.parseColor("#D6E0EC"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
@@ -211,7 +200,8 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         safeRow.addView(switchSafeMode)
         rightCol.addView(safeRow)
 
-        root.addView(rightCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f))
+        scroll.addView(rightCol)
+        root.addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f))
         setContentView(root)
     }
 
@@ -219,15 +209,14 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         val lbl = TextView(this).apply {
             text = label
             setTextColor(Color.parseColor("#6F89A6"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             setTypeface(Typeface.DEFAULT_BOLD)
         }
         parent.addView(lbl)
         val valView = TextView(this).apply {
             text = value
             setTextColor(Color.parseColor("#EAF0F7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setSingleLine(false)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             maxLines = 2
         }
         parent.addView(
@@ -239,21 +228,13 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         return valView
     }
 
-    private fun secondaryButton(label: String): Button = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setTextColor(Color.parseColor("#EAF0F7"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        background = roundedBg("#1C2633", 10f, "#2F4054")
-    }
-
     private fun deviceSummary(): String {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val mi = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(mi)
         val ramGb = Math.max(1L, Math.round(mi.totalMem / (1024.0 * 1024.0 * 1024.0)))
         val gpu = runCatching { GPUInformation.getRenderer(this) }.getOrNull().orEmpty().ifBlank { "GPU unknown" }
-        return "$gpu  •  ${ramGb} GB RAM  •  Android ${Build.VERSION.RELEASE}"
+        return "$gpu • ${ramGb} GB RAM • Android ${Build.VERSION.RELEASE}"
     }
 
     private fun hasAllFilesAccess(): Boolean =
@@ -266,19 +247,34 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             ) == PackageManager.PERMISSION_GRANTED
         }
 
+    private fun openAllFilesSettings() {
+        val candidates = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            candidates.add(
+                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            candidates.add(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+        candidates.add(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        )
+        for (intent in candidates) {
+            val started = runCatching {
+                startActivityForResult(intent, REQ_ALL_FILES)
+                true
+            }.getOrDefault(false)
+            if (started) return
+        }
+        showAlert("Permission settings unavailable. Open Android Settings > Apps > AC3 Launcher > Permissions to allow file access.")
+    }
+
     private fun requestStorageAndPickFolder() {
         if (!hasAllFilesAccess()) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 AlertDialog.Builder(this)
                     .setTitle("All files access required")
-                    .setMessage("To launch AC3SP.exe directly without copying the game files, allow All files access for AC3 Launcher.")
-                    .setPositiveButton("Open Settings") { _, _ ->
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivityForResult(intent, REQ_ALL_FILES)
-                    }
+                    .setMessage("Allow All files access so AC3 Launcher can read AC3SP.exe directly without copying your game files.")
+                    .setPositiveButton("Open Settings") { _, _ -> openAllFilesSettings() }
                     .setNegativeButton("Cancel", null)
                     .show()
             } else {
@@ -301,7 +297,18 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             )
         }
         runCatching { startActivityForResult(intent, REQ_PICK_FOLDER) }
-            .onFailure { toast("Folder picker unavailable: ${it.message}") }
+            .onFailure { showAlert("Folder picker unavailable: ${it.message}") }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_READ_STORAGE && hasAllFilesAccess()) {
+            openFolderPicker()
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -309,7 +316,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         when (requestCode) {
             REQ_ALL_FILES -> {
                 if (hasAllFilesAccess()) openFolderPicker()
-                else toast("All files access is required to read your AC3 folder directly.")
+                else showAlert("All files access is still disabled. Enable it in Settings to select your AC3 folder.")
             }
             REQ_PICK_FOLDER -> {
                 if (resultCode != RESULT_OK || data?.data == null) return
@@ -322,30 +329,20 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 val realPath = resolveRealFolderPath(treeUri)
                 if (realPath == null) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Unsupported folder location")
-                        .setMessage("This location does not expose a real filesystem path that the game engine can read directly. Move or select the AC3 folder on internal storage or a standard SD card volume.")
-                        .setPositiveButton("OK", null)
-                        .show()
+                    showAlert("This location does not expose a real filesystem path. Select your AC3 folder on internal storage or a standard SD card volume.")
                     return
                 }
                 val dir = File(realPath)
                 if (!dir.isDirectory || !dir.canRead()) {
-                    toast("Folder is not readable. Check All files access permission.")
+                    showAlert("Folder is not readable. Check All files access permission.")
                     return
                 }
-                val exe = findAc3Exe(dir)
-                if (exe == null) {
-                    AlertDialog.Builder(this)
-                        .setTitle("AC3SP.exe not found")
-                        .setMessage("Selected folder:\n$realPath\n\nNo AC3SP.exe was found inside this folder.")
-                        .setPositiveButton("OK", null)
-                        .show()
+                if (findAc3Exe(dir) == null) {
+                    showAlert("AC3SP.exe was not found inside:\n$realPath")
                     return
                 }
                 registerCustomFolder(dir)
             }
-            REQ_UBISOFT_AUTH -> refreshUbisoftStatus()
         }
     }
 
@@ -393,72 +390,27 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         refreshConfigStatus()
     }
 
-    private fun openUbisoftSignIn() {
-        runCatching {
-            startActivityForResult(Intent(this, UbisoftOAuthActivity::class.java), REQ_UBISOFT_AUTH)
-        }.onFailure {
-            toast("Ubisoft sign-in unavailable: ${it.message}")
-        }
-    }
-
-    private fun hasUbisoftLoaderDll(dir: File): Boolean {
-        val names = setOf(
-            "upc_r1_loader.dll", "upc_r1_loader64.dll",
-            "uplay_r1_loader.dll", "uplay_r1_loader64.dll",
-            "upc_r2_loader.dll", "upc_r2_loader64.dll",
-            "ubiorbitapi_r2_loader.dll"
-        )
-        fun scan(f: File): Boolean =
-            f.listFiles()?.any { it.isFile && it.name.lowercase() in names } == true
-
-        if (scan(dir)) return true
-        return dir.listFiles()?.any { it.isDirectory && scan(it) } == true
-    }
-
     private fun onPlayClicked() {
         if (launching) return
+        if (!hasAllFilesAccess()) {
+            requestStorageAndPickFolder()
+            return
+        }
         val folderPath = prefs.getString(KEY_FOLDER_PATH, null)
         val savedAppId = prefs.getInt(KEY_CUSTOM_APP_ID, -1)
-        val ubisoftSignedIn = UbisoftAuthManager.load(this) != null
-
         if (folderPath.isNullOrBlank() || savedAppId <= 0) {
-            if (ubisoftSignedIn) {
-                launchUbisoftOrWarn()
-            } else {
-                toast("Select your AC3 folder (containing AC3SP.exe) or sign in to Ubisoft Connect first.")
-            }
+            showAlert("Select your AC3 folder (containing AC3SP.exe) first.")
             return
         }
-
         val dir = File(folderPath)
         if (!dir.isDirectory || findAc3Exe(dir) == null) {
-            toast("Saved AC3 folder is missing or AC3SP.exe is inaccessible. Please re-select the folder.")
+            showAlert("Saved AC3 folder is missing or AC3SP.exe is inaccessible. Please re-select the folder.")
             return
         }
-
-        if (hasUbisoftLoaderDll(dir) && !ubisoftSignedIn) {
-            AlertDialog.Builder(this)
-                .setTitle("Ubisoft Connect required")
-                .setMessage("This AC3 build includes Ubisoft Connect loader DLLs. Sign in with Ubisoft Connect to launch an owned copy, or continue only if this build runs standalone.")
-                .setPositiveButton("Ubisoft Sign-In") { _, _ -> openUbisoftSignIn() }
-                .setNegativeButton("Try Launch") { _, _ -> prepareAndLaunch(GameSource.CUSTOM_GAME, savedAppId, dir) }
-                .show()
-            return
-        }
-
-        prepareAndLaunch(GameSource.CUSTOM_GAME, savedAppId, dir)
+        prepareAndLaunch(GameSource.CUSTOM_GAME, savedAppId)
     }
 
-    private fun launchUbisoftOrWarn() {
-        AlertDialog.Builder(this)
-            .setTitle("Ubisoft AC3 launch")
-            .setMessage("You are signed in to Ubisoft Connect, but no local AC3 folder is registered. Select your installed AC3 folder to verify its executable and launch via GameNative.")
-            .setPositiveButton("Select Folder") { _, _ -> requestStorageAndPickFolder() }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun prepareAndLaunch(source: GameSource, appIdInt: Int, dir: File) {
+    private fun prepareAndLaunch(source: GameSource, appIdInt: Int) {
         launching = true
         btnPlay.isEnabled = false
         btnPlay.text = "PREPARING..."
@@ -480,7 +432,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
                 }
                 startActivity(intent)
             } catch (e: Exception) {
-                toast("Launch failed: ${e.message}")
+                showAlert("Launch failed: ${e.message}")
             } finally {
                 launching = false
                 btnPlay.isEnabled = true
@@ -556,7 +508,6 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
 
     private fun refreshAllStatuses() {
         refreshFolderStatus()
-        refreshUbisoftStatus()
         refreshConfigStatus()
         refreshControllerStatus()
     }
@@ -564,37 +515,26 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     private fun refreshFolderStatus() {
         val path = prefs.getString(KEY_FOLDER_PATH, null)
         if (path.isNullOrBlank()) {
-            tvFolderStatus.text = "Not selected"
+            tvFolderStatus.text = if (hasAllFilesAccess()) "Not selected" else "All files access needed"
             tvFolderStatus.setTextColor(Color.parseColor("#E8B968"))
+            btnFolder.text = if (hasAllFilesAccess()) "Select Game Folder" else "Allow File Access"
             return
         }
         val dir = File(path)
         if (!dir.isDirectory || !dir.canRead()) {
             tvFolderStatus.text = "Unreadable: $path"
             tvFolderStatus.setTextColor(Color.parseColor("#F08A6C"))
+            btnFolder.text = if (hasAllFilesAccess()) "Re-select Game Folder" else "Allow File Access"
             return
         }
-        val exe = findAc3Exe(dir)
-        if (exe != null) {
-            val tag = if (hasUbisoftLoaderDll(dir)) " (Ubisoft DLLs detected)" else ""
-            tvFolderStatus.text = "Ready: ${dir.name}$tag"
+        if (findAc3Exe(dir) != null) {
+            tvFolderStatus.text = "Ready: ${dir.name}"
             tvFolderStatus.setTextColor(Color.parseColor("#5ED38A"))
+            btnFolder.text = "Change Game Folder"
         } else {
             tvFolderStatus.text = "AC3SP.exe missing in ${dir.name}"
             tvFolderStatus.setTextColor(Color.parseColor("#F08A6C"))
-        }
-    }
-
-    private fun refreshUbisoftStatus() {
-        val name = runCatching { UbisoftAuthManager.displayName(this) }.getOrNull()
-        if (!name.isNullOrBlank()) {
-            tvUbisoftStatus.text = "Signed in as $name"
-            tvUbisoftStatus.setTextColor(Color.parseColor("#5ED38A"))
-            btnUbisoft.text = "Ubisoft Account"
-        } else {
-            tvUbisoftStatus.text = "Not signed in (required for Ubisoft Connect builds)"
-            tvUbisoftStatus.setTextColor(Color.parseColor("#B8C7D9"))
-            btnUbisoft.text = "Ubisoft Sign-In"
+            btnFolder.text = "Select Game Folder"
         }
     }
 
@@ -615,7 +555,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             if (isPad && !dev.isVirtual) dev.name else null
         }
         if (names.isEmpty()) {
-            tvControllerStatus.text = "None detected (touch controls available in-game)"
+            tvControllerStatus.text = "None detected (touch controls in-game)"
             tvControllerStatus.setTextColor(Color.parseColor("#B8C7D9"))
         } else {
             tvControllerStatus.text = "Connected: ${names.first()}"
@@ -623,7 +563,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         }
     }
 
-    private fun toast(msg: String) {
+    private fun showAlert(msg: String) {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 AlertDialog.Builder(this)
@@ -655,16 +595,15 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     override fun onInputDeviceChanged(deviceId: Int) = runOnUiThread { refreshControllerStatus() }
 
     companion object {
-        private const val ACTION_LAUNCH_GAME = "app.gamenative.LAUNCH_GAME"
-        private const val EXTRA_APP_ID = "app_id"
-        private const val EXTRA_GAME_SOURCE = "game_source"
         private const val PREFS_NAME = "ac3_launcher_prefs"
         private const val KEY_FOLDER_PATH = "folder_path"
         private const val KEY_CUSTOM_APP_ID = "custom_app_id"
         private const val KEY_SAFE_MODE = "safe_mode"
+        private const val ACTION_LAUNCH_GAME = "app.gamenative.LAUNCH_GAME"
+        private const val EXTRA_APP_ID = "app_id"
+        private const val EXTRA_GAME_SOURCE = "game_source"
         private const val REQ_ALL_FILES = 4001
         private const val REQ_READ_STORAGE = 4002
         private const val REQ_PICK_FOLDER = 4003
-        private const val REQ_UBISOFT_AUTH = 4004
     }
 }
