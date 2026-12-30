@@ -148,6 +148,25 @@ def patch_manifest(upstream: Path) -> None:
     </application>"""
 
     new_text = new_text.replace("</application>", ac3_activity, 1)
+    if "android.permission.MANAGE_EXTERNAL_STORAGE" not in new_text:
+        new_text = new_text.replace(
+            "<application",
+            '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n    <application',
+            1,
+        )
+        print("OK: added MANAGE_EXTERNAL_STORAGE permission to AndroidManifest.xml")
+
+    modern_manifest = upstream / "app" / "src" / "modern" / "AndroidManifest.xml"
+    if modern_manifest.is_file():
+        m_text = modern_manifest.read_text(encoding="utf-8")
+        m_new = re.sub(
+            r'<uses-permission[^>]*android\.permission\.MANAGE_EXTERNAL_STORAGE[^>]*tools:node="remove"[^>]*/>',
+            "",
+            m_text,
+        )
+        if m_new != m_text:
+            modern_manifest.write_text(m_new, encoding="utf-8")
+            print("OK: removed MANAGE_EXTERNAL_STORAGE tools:node=remove from modern/AndroidManifest.xml")
     manifest_path.write_text(new_text, encoding="utf-8")
     print(f"OK: patched AndroidManifest.xml (removed {removed} old LAUNCHER filter(s), added AC3HomeActivity)")
 
