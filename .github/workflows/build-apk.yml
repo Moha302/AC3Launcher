@@ -1,4 +1,4 @@
-name: Build AC3 Launcher APK (Release Signed)
+name: Build AC3 Launcher APK (Release)
 
 on:
   push:
@@ -31,23 +31,24 @@ jobs:
           test -f overlay/AC3HomeActivity.kt || { echo "ERROR: overlay/AC3HomeActivity.kt missing"; exit 1; }
           test -f overlay/patch_gamenative.py || { echo "ERROR: overlay/patch_gamenative.py missing"; exit 1; }
 
-      - name: Verify signing secrets are configured
+      - name: Select release build type
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          missing=0
-          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            if [ -z "${!name}" ]; then
-              echo "ERROR: Required GitHub Secret '$name' is missing or empty."
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "Configure all four repository secrets before running a release-signed build."
-            exit 1
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "All four signing secrets found: building :app:assembleModernRelease-signed"
+            echo "build_type=release-signed" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=:app:assembleModernRelease-signed" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=AC3Launcher-arm64-release-signed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No signing secrets set — building :app:assembleModernRelease (minified release, signed with ephemeral runner key). Updates on phone will require uninstalling first until keystore secrets are added."
+            echo "build_type=release" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=:app:assembleModernRelease" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=AC3Launcher-arm64-release-ephemeral-key" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Add 8 GB swap for Gradle/Kotlin
@@ -87,21 +88,24 @@ jobs:
       - name: Apply AC3Launcher overlay patch (fail-fast)
         run: python3 overlay/patch_gamenative.py "$PWD" "$PWD/upstream"
 
-      - name: Configure release signing and local.properties
+      - name: Configure signing and local.properties
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          BUILD_TYPE: ${{ steps.signing.outputs.build_type }}
         run: |
-          mkdir -p upstream/app/keystores
-          echo "$KEYSTORE_BASE64" | base64 --decode > upstream/app/keystores/keystore
-          {
-            echo "storeFile=keystores/keystore"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > upstream/app/keystores/keystore.properties
+          if [ "$BUILD_TYPE" = "release-signed" ]; then
+            mkdir -p upstream/app/keystores
+            echo "$KEYSTORE_BASE64" | base64 --decode > upstream/app/keystores/keystore
+            {
+              echo "storeFile=keystores/keystore"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyPassword=$KEY_PASSWORD"
+            } > upstream/app/keystores/keystore.properties
+          fi
 
           if [ -f upstream/local.defaults.properties ]; then
             cp upstream/local.defaults.properties upstream/local.properties
@@ -110,16 +114,17 @@ jobs:
           fi
           grep -q '^sdk.dir=' upstream/local.properties || echo "sdk.dir=$ANDROID_HOME" >> upstream/local.properties
 
-      - name: Build release-signed ARM64 APK
+      - name: Build ARM64 Release APK
         working-directory: upstream
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleModernRelease-signed --no-daemon -Pkotlin.daemon.jvmargs=-Xmx4g
+          ./gradlew ${{ steps.signing.outputs.gradle_task }} --no-daemon -Pkotlin.daemon.jvmargs=-Xmx4g
 
       - name: Validate generated APK
         id: apk
         run: |
-          APK_DIR="upstream/app/build/outputs/apk/modern/release-signed"
+          BUILD_TYPE="${{ steps.signing.outputs.build_type }}"
+          APK_DIR="upstream/app/build/outputs/apk/modern/$BUILD_TYPE"
           APK_PATH=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
             echo "ERROR: No APK found in $APK_DIR"
@@ -135,9 +140,9 @@ jobs:
           "$ANDROID_HOME/build-tools/$BT/aapt2" dump badging "$APK_PATH" | grep -E "package:|application-label:|native-code:"
           "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK_PATH"
 
-      - name: Upload release-signed APK
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AC3Launcher-arm64-release-signed
+          name: ${{ steps.signing.outputs.artifact_name }}
           path: ${{ steps.apk.outputs.apk_path }}
           retention-days: 30
