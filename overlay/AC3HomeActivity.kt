@@ -25,7 +25,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import app.gamenative.data.GameSource
@@ -34,7 +33,6 @@ import app.gamenative.ui.screen.auth.UbisoftOAuthActivity
 import app.gamenative.utils.BestConfigService
 import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.CustomGameScanner
-import app.gamenative.utils.IntentLaunchManager
 import com.winlator.core.GPUInformation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -382,7 +380,11 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         val current = PrefManager.customGameManualFolders.toMutableSet()
         current.add(dir.absolutePath)
         PrefManager.customGameManualFolders = current
-        val appIdInt = CustomGameScanner.getOrGenerateGameId(dir)
+        val item = CustomGameScanner.createLibraryItemFromFolder(dir.absolutePath)
+        val appIdInt = item?.appId
+            ?.removePrefix("${GameSource.CUSTOM_GAME.name}_")
+            ?.toIntOrNull()
+            ?: kotlin.math.abs(dir.absolutePath.hashCode()).let { if (it == 0) 1 else it }
         prefs.edit()
             .putString(KEY_FOLDER_PATH, dir.absolutePath)
             .putInt(KEY_CUSTOM_APP_ID, appIdInt)
@@ -472,9 +474,9 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
                 tvConfigStatus.text = configStatus
 
                 val intent = Intent(this@AC3HomeActivity, MainActivity::class.java).apply {
-                    action = IntentLaunchManager.ACTION_LAUNCH_GAME
-                    putExtra(IntentLaunchManager.EXTRA_APP_ID, appIdInt)
-                    putExtra(IntentLaunchManager.EXTRA_GAME_SOURCE, source.name)
+                    action = ACTION_LAUNCH_GAME
+                    putExtra(EXTRA_APP_ID, appIdInt)
+                    putExtra(EXTRA_GAME_SOURCE, source.name)
                 }
                 startActivity(intent)
             } catch (e: Exception) {
@@ -513,7 +515,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
                 )
             }.getOrNull()
             if (!parsed.isNullOrEmpty()) {
-                ContainerUtils.applyConfigMap(container, parsed)
+                applyParsedMap(container, parsed)
                 container.saveData()
                 return "Matched (${best.matchType}): ${best.matchedGpu.ifBlank { gpu }}"
             }
@@ -530,6 +532,26 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
             .replace(Regex("""(^|\s+)DXVK_FRAME_RATE=[0-9]+"""), " ")
             .trim()
         return if (cleaned.isEmpty()) "DXVK_FRAME_RATE=$fps" else "$cleaned DXVK_FRAME_RATE=$fps"
+    }
+
+    private fun applyParsedMap(container: Any, parsed: Map<String, Any?>) {
+        val methods = container.javaClass.methods
+        for ((key, value) in parsed) {
+            if (value == null) continue
+            val setterName = "set" + key.replaceFirstChar { it.uppercaseChar() }
+            val method = methods.firstOrNull { m ->
+                m.name == setterName && m.parameterTypes.size == 1
+            } ?: continue
+            runCatching {
+                val pType = method.parameterTypes[0]
+                when {
+                    pType.isInstance(value) -> method.invoke(container, value)
+                    pType == Int::class.javaPrimitiveType && value is Number -> method.invoke(container, value.toInt())
+                    pType == Boolean::class.javaPrimitiveType && value is Boolean -> method.invoke(container, value)
+                    pType == String::class.java -> method.invoke(container, value.toString())
+                }
+            }
+        }
     }
 
     private fun refreshAllStatuses() {
@@ -585,7 +607,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     }
 
     private fun refreshControllerStatus() {
-        val names = InputDevice.getDeviceIds().mapNotNull { id ->
+        val names = InputDevice.getDeviceIds().toList().mapNotNull { id ->
             val dev = InputDevice.getDevice(id) ?: return@mapNotNull null
             val src = dev.sources
             val isPad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
@@ -601,7 +623,7 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
         }
     }
 
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     override fun onResume() {
         super.onResume()
@@ -624,6 +646,9 @@ class AC3HomeActivity : Activity(), InputManager.InputDeviceListener {
     override fun onInputDeviceChanged(deviceId: Int) = runOnUiThread { refreshControllerStatus() }
 
     companion object {
+        private const val ACTION_LAUNCH_GAME = "app.gamenative.LAUNCH_GAME"
+        private const val EXTRA_APP_ID = "app_id"
+        private const val EXTRA_GAME_SOURCE = "game_source"
         private const val PREFS_NAME = "ac3_launcher_prefs"
         private const val KEY_FOLDER_PATH = "folder_path"
         private const val KEY_CUSTOM_APP_ID = "custom_app_id"
