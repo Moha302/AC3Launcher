@@ -1,10 +1,11 @@
-name: Build AC3 Launcher APK (GameNative)
+name: Build AC3 Launcher APK (Release Signed)
 
 on:
   push:
     branches: [ main ]
     paths:
       - '.github/workflows/build-apk.yml'
+      - 'overlay/**'
       - '77742.jpg'
   workflow_dispatch:
 
@@ -12,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ac3-gamenative-${{ github.ref }}
+  group: ac3-launcher-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,10 +25,30 @@ jobs:
       - name: Checkout AC3Launcher repository
         uses: actions/checkout@v4
 
-      - name: Verify logo asset exists
+      - name: Verify required repository files
         run: |
-          test -f 77742.jpg || { echo "ERROR: 77742.jpg not found in repo root"; exit 1; }
-          ls -lh 77742.jpg
+          test -f 77742.jpg || { echo "ERROR: 77742.jpg missing"; exit 1; }
+          test -f overlay/AC3HomeActivity.kt || { echo "ERROR: overlay/AC3HomeActivity.kt missing"; exit 1; }
+          test -f overlay/patch_gamenative.py || { echo "ERROR: overlay/patch_gamenative.py missing"; exit 1; }
+
+      - name: Verify signing secrets are configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "ERROR: Required GitHub Secret '$name' is missing or empty."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Configure all four repository secrets before running a release-signed build."
+            exit 1
+          fi
 
       - name: Add 8 GB swap for Gradle/Kotlin
         run: |
@@ -44,571 +65,64 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Set up Python for rebranding script
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install Pillow for icon generation
+      - name: Install Pillow
         run: python3 -m pip install --upgrade pip pillow
 
-      - name: Clone GameNative (pinned v1.4.2)
+      - name: Clone GameNative at pinned commit
         run: |
           rm -rf upstream
-          git clone --depth 1 --branch v1.4.2 https://github.com/utkarshdalal/GameNative.git upstream
+          git init upstream
           cd upstream
-          echo "GameNative commit: $(git rev-parse HEAD)"
-          git submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream || git submodule update --init --recursive
+          git remote add origin https://github.com/utkarshdalal/GameNative.git
+          git fetch --depth 1 origin 5e5103b20d92ba77490221592fa3bbcdd0bc09a7
+          git checkout FETCH_HEAD
+          echo "Checked out GameNative commit: $(git rev-parse HEAD)"
+          git submodule update --init --recursive iq80-leveldb/upstream snappy-java/upstream
 
-      - name: Apply AC3 Launcher UI, branding, and 77742.jpg icons
-        run: |
-          python3 - << 'PYEOF'
-          import os, glob, re, shutil, textwrap
-          from PIL import Image
+      - name: Apply AC3Launcher overlay patch (fail-fast)
+        run: python3 overlay/patch_gamenative.py "$PWD" "$PWD/upstream"
 
-          logo_path = os.path.abspath("77742.jpg")
-          img = Image.open(logo_path).convert("RGBA")
-          w, h = img.size
-          side = min(w, h)
-          left = (w - side) // 2
-          top = (h - side) // 2
-          sq = img.crop((left, top, left + side, top + side))
-
-          res_dir = os.path.join("upstream", "app", "src", "main", "res")
-          assert os.path.isdir(res_dir), f"Missing res dir: {res_dir}"
-
-          # Copy full-resolution AC3 artwork for the custom launcher hero banner
-          drawable_dir = os.path.join(res_dir, "drawable-nodpi")
-          os.makedirs(drawable_dir, exist_ok=True)
-          shutil.copyfile(logo_path, os.path.join(drawable_dir, "ac3_banner.jpg"))
-          print("Copied ac3_banner.jpg")
-
-          # Discover all ic_launcher* resource stems before removing any files
-          icon_stems = {"ic_launcher", "ic_launcher_round", "ic_launcher_alt"}
-          for path in glob.glob(os.path.join("upstream", "app", "src", "*", "res", "mipmap*", "ic_launcher*.*")):
-              stem = os.path.splitext(os.path.basename(path))[0]
-              if stem not in ("ic_launcher_background", "ic_launcher_foreground", "ic_launcher_monochrome"):
-                  icon_stems.add(stem)
-          print("Icon stems to generate:", sorted(icon_stems))
-
-          # Remove adaptive icon XMLs so Android 8+ shows 77742.jpg directly
-          for xml_path in glob.glob(os.path.join(res_dir, "mipmap-anydpi*", "ic_launcher*.xml")):
-              print("Removing adaptive icon XML:", xml_path)
-              os.remove(xml_path)
-          for xml_path in glob.glob(os.path.join("upstream", "app", "src", "*", "res", "mipmap-anydpi*", "ic_launcher*.xml")):
-              print("Removing flavor adaptive icon XML:", xml_path)
-              os.remove(xml_path)
-
-          # Replace all mipmap launcher PNG/WEBP icons for every discovered stem
-          sizes = {
-              "mipmap-mdpi": 48,
-              "mipmap-hdpi": 72,
-              "mipmap-xhdpi": 96,
-              "mipmap-xxhdpi": 144,
-              "mipmap-xxxhdpi": 192,
-          }
-          for folder, px in sizes.items():
-              d = os.path.join(res_dir, folder)
-              os.makedirs(d, exist_ok=True)
-              resized = sq.resize((px, px), Image.Resampling.LANCZOS)
-              for existing in glob.glob(os.path.join(d, "ic_launcher*.*")):
-                  if existing.endswith(".webp") or existing.endswith(".png"):
-                      os.remove(existing)
-              for stem in sorted(icon_stems):
-                  out = os.path.join(d, f"{stem}.png")
-                  resized.save(out, "PNG")
-                  print("Wrote icon:", out, px)
-
-          # Rebrand app_name across all strings.xml files
-          count = 0
-          for path in glob.glob(os.path.join("upstream", "app", "src", "**", "values*", "strings.xml"), recursive=True):
-              with open(path, "r", encoding="utf-8") as f:
-                  text = f.read()
-              new_text, n = re.subn(
-                  r'(<string\s+name="app_name"[^>]*>).*?(</string>)',
-                  r'\1AC3 Launcher\2',
-                  text,
-                  flags=re.DOTALL,
-              )
-              if n > 0:
-                  with open(path, "w", encoding="utf-8") as f:
-                      f.write(new_text)
-                  count += n
-                  print(f"Updated app_name ({n}) in {path}")
-          assert count > 0, "ERROR: app_name string was not found in any strings.xml"
-
-          # Create dedicated AC3HomeActivity.java as the app's real launcher screen
-          java_dir = os.path.join("upstream", "app", "src", "main", "java", "app", "gamenative")
-          os.makedirs(java_dir, exist_ok=True)
-          activity_java = textwrap.dedent(r"""
-          package app.gamenative;
-
-          import android.app.Activity;
-          import android.app.ActivityManager;
-          import android.app.AlertDialog;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.content.res.ColorStateList;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
-          import android.graphics.drawable.GradientDrawable;
-          import android.hardware.input.InputManager;
-          import android.net.Uri;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.util.TypedValue;
-          import android.view.Gravity;
-          import android.view.InputDevice;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.widget.Button;
-          import android.widget.ImageView;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import android.widget.Toast;
-
-          import androidx.documentfile.provider.DocumentFile;
-
-          import java.util.ArrayList;
-          import java.util.List;
-
-          public class AC3HomeActivity extends Activity implements InputManager.InputDeviceListener {
-              private static final int REQ_PICK_FOLDER = 3001;
-              private static final String PREFS = "ac3_launcher_prefs";
-              private static final String KEY_FOLDER_URI = "folder_uri";
-              private static final String KEY_PRESET = "preset_idx";
-              private static final String[] PRESETS = new String[]{
-                  "Adreno Performance (Turnip + DXVK + FEXCore)",
-                  "Balanced (Turnip + DXVK + 720p Cap)",
-                  "Safe Compatibility (System/Box64 Fallback)"
-              };
-
-              private SharedPreferences prefs;
-              private InputManager inputManager;
-              private TextView statusFolder;
-              private TextView statusController;
-              private TextView statusPreset;
-              private TextView statusHardware;
-              private int selectedPreset = 0;
-
-              private int dp(float v) {
-                  return Math.round(TypedValue.applyDimension(
-                      TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-              }
-
-              private GradientDrawable cardBg(String hex, float radiusDp, String strokeHex) {
-                  GradientDrawable gd = new GradientDrawable();
-                  gd.setColor(Color.parseColor(hex));
-                  gd.setCornerRadius(dp(radiusDp));
-                  if (strokeHex != null) {
-                      gd.setStroke(dp(1), Color.parseColor(strokeHex));
-                  }
-                  return gd;
-              }
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-                  selectedPreset = prefs.getInt(KEY_PRESET, 0);
-                  if (selectedPreset < 0 || selectedPreset >= PRESETS.length) selectedPreset = 0;
-
-                  inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
-
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setFillViewport(true);
-                  scroll.setBackgroundColor(Color.parseColor("#0B0F14"));
-
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(dp(18), dp(22), dp(18), dp(28));
-                  root.setBackgroundColor(Color.parseColor("#0B0F14"));
-
-                  // Hero artwork banner
-                  ImageView banner = new ImageView(this);
-                  int bannerId = getResources().getIdentifier("ac3_banner", "drawable", getPackageName());
-                  if (bannerId != 0) banner.setImageResource(bannerId);
-                  banner.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                  banner.setBackground(cardBg("#161D26", 16, "#2A3646"));
-                  banner.setClipToOutline(true);
-                  LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, dp(210));
-                  bannerLp.bottomMargin = dp(16);
-                  root.addView(banner, bannerLp);
-
-                  // Title & subtitle
-                  TextView title = new TextView(this);
-                  title.setText("ASSASSIN'S CREED III");
-                  title.setTextColor(Color.WHITE);
-                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-                  title.setTypeface(Typeface.DEFAULT_BOLD);
-                  root.addView(title);
-
-                  TextView sub = new TextView(this);
-                  sub.setText("Direct Android Launcher  •  Proton + FEXCore + Turnip Engine");
-                  sub.setTextColor(Color.parseColor("#9FB0C4"));
-                  sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                  LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  subLp.topMargin = dp(3);
-                  subLp.bottomMargin = dp(16);
-                  root.addView(sub, subLp);
-
-                  // Primary PLAY button
-                  Button playBtn = new Button(this);
-                  playBtn.setText("PLAY AC3");
-                  playBtn.setAllCaps(false);
-                  playBtn.setTextColor(Color.WHITE);
-                  playBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-                  playBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                  playBtn.setBackground(cardBg("#B31B1B", 14, "#E04848"));
-                  LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-                  playLp.bottomMargin = dp(14);
-                  playBtn.setOnClickListener(v -> launchEngine(true));
-                  root.addView(playBtn, playLp);
-
-                  // Status Card
-                  LinearLayout card = new LinearLayout(this);
-                  card.setOrientation(LinearLayout.VERTICAL);
-                  card.setPadding(dp(14), dp(14), dp(14), dp(14));
-                  card.setBackground(cardBg("#131A23", 14, "#243142"));
-                  LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  cardLp.bottomMargin = dp(14);
-
-                  statusFolder = makeInfoRow(card, "GAME FOLDER (AC3SP.exe)", "Not selected yet");
-                  statusPreset = makeInfoRow(card, "ENGINE PROFILE", PRESETS[selectedPreset]);
-                  statusController = makeInfoRow(card, "CONTROLLER", "Checking...");
-                  statusHardware = makeInfoRow(card, "DEVICE", hardwareSummary());
-                  root.addView(card, cardLp);
-
-                  // Action buttons row 1
-                  LinearLayout row1 = new LinearLayout(this);
-                  row1.setOrientation(LinearLayout.HORIZONTAL);
-                  LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  rowLp.bottomMargin = dp(10);
-
-                  Button folderBtn = makeSecondaryButton("Select Game Folder");
-                  folderBtn.setOnClickListener(v -> openFolderPicker());
-                  LinearLayout.LayoutParams half1 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-                  half1.rightMargin = dp(6);
-                  row1.addView(folderBtn, half1);
-
-                  Button presetBtn = makeSecondaryButton("Graphics Profile");
-                  presetBtn.setOnClickListener(v -> showPresetPicker());
-                  LinearLayout.LayoutParams half2 = new LinearLayout.LayoutParams(0, dp(48), 1f);
-                  half2.leftMargin = dp(6);
-                  row1.addView(presetBtn, half2);
-                  root.addView(row1, rowLp);
-
-                  // Secondary engine button (opens container settings without Play check)
-                  Button engineBtn = makeSecondaryButton("Open Engine & Custom Games");
-                  engineBtn.setOnClickListener(v -> launchEngine(false));
-                  LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-                  engLp.bottomMargin = dp(14);
-                  root.addView(engineBtn, engLp);
-
-                  TextView foot = new TextView(this);
-                  foot.setText("Bring your own legally owned AC3SP.exe PC game files. Login screen is skipped automatically when entering the engine.");
-                  foot.setTextColor(Color.parseColor("#6E8096"));
-                  foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-                  foot.setGravity(Gravity.CENTER);
-                  root.addView(foot);
-
-                  scroll.addView(root);
-                  setContentView(scroll);
-
-                  refreshFolderStatus();
-                  refreshControllerStatus();
-              }
-
-              private TextView makeInfoRow(LinearLayout parent, String label, String value) {
-                  TextView lbl = new TextView(this);
-                  lbl.setText(label);
-                  lbl.setTextColor(Color.parseColor("#6F89A6"));
-                  lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-                  lbl.setTypeface(Typeface.DEFAULT_BOLD);
-                  LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  lLp.topMargin = dp(4);
-                  parent.addView(lbl, lLp);
-
-                  TextView val = new TextView(this);
-                  val.setText(value);
-                  val.setTextColor(Color.parseColor("#EAF0F7"));
-                  val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-                  LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                      ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                  vLp.bottomMargin = dp(6);
-                  parent.addView(val, vLp);
-                  return val;
-              }
-
-              private Button makeSecondaryButton(String text) {
-                  Button b = new Button(this);
-                  b.setText(text);
-                  b.setAllCaps(false);
-                  b.setTextColor(Color.parseColor("#EAF0F7"));
-                  b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                  b.setBackground(cardBg("#1C2633", 12, "#2F4054"));
-                  return b;
-              }
-
-              private String hardwareSummary() {
-                  ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                  ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                  if (am != null) am.getMemoryInfo(mi);
-                  long totalGb = Math.max(1, Math.round(mi.totalMem / (1024.0 * 1024.0 * 1024.0)));
-                  return Build.MODEL + "  •  " + totalGb + " GB RAM  •  Android " + Build.VERSION.RELEASE;
-              }
-
-              private void openFolderPicker() {
-                  Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                      | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                      | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                  try {
-                      startActivityForResult(i, REQ_PICK_FOLDER);
-                  } catch (Exception e) {
-                      Toast.makeText(this, "Folder picker unavailable: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                  }
-              }
-
-              @Override
-              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-                  super.onActivityResult(requestCode, resultCode, data);
-                  if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK && data != null && data.getData() != null) {
-                      Uri uri = data.getData();
-                      int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                      try {
-                          getContentResolver().takePersistableUriPermission(uri, flags);
-                      } catch (Exception ignored) { }
-                      prefs.edit().putString(KEY_FOLDER_URI, uri.toString()).apply();
-                      refreshFolderStatus();
-                  }
-              }
-
-              private boolean hasAC3Exe(Uri treeUri) {
-                  try {
-                      DocumentFile root = DocumentFile.fromTreeUri(this, treeUri);
-                      if (root == null || !root.canRead()) return false;
-                      for (DocumentFile f : root.listFiles()) {
-                          String name = f.getName();
-                          if (name != null && name.equalsIgnoreCase("AC3SP.exe")) {
-                              return true;
-                          }
-                      }
-                  } catch (Exception ignored) { }
-                  return false;
-              }
-
-              private void refreshFolderStatus() {
-                  String raw = prefs.getString(KEY_FOLDER_URI, null);
-                  if (raw == null || raw.isEmpty()) {
-                      statusFolder.setText("Not selected — tap 'Select Game Folder'");
-                      statusFolder.setTextColor(Color.parseColor("#E8B968"));
-                      return;
-                  }
-                  Uri uri = Uri.parse(raw);
-                  if (hasAC3Exe(uri)) {
-                      statusFolder.setText("Verified: AC3SP.exe found");
-                      statusFolder.setTextColor(Color.parseColor("#5ED38A"));
-                  } else {
-                      statusFolder.setText("Folder selected (AC3SP.exe not found at root)");
-                      statusFolder.setTextColor(Color.parseColor("#F08A6C"));
-                  }
-              }
-
-              private void showPresetPicker() {
-                  new AlertDialog.Builder(this)
-                      .setTitle("Engine Graphics Profile")
-                      .setSingleChoiceItems(PRESETS, selectedPreset, (d, which) -> {
-                          selectedPreset = which;
-                          prefs.edit().putInt(KEY_PRESET, which).apply();
-                          statusPreset.setText(PRESETS[selectedPreset]);
-                          d.dismiss();
-                      })
-                      .setNegativeButton("Cancel", null)
-                      .show();
-              }
-
-              private void refreshControllerStatus() {
-                  List<String> names = new ArrayList<>();
-                  for (int id : InputDevice.getDeviceIds()) {
-                      InputDevice dev = InputDevice.getDevice(id);
-                      if (dev == null) continue;
-                      int src = dev.getSources();
-                      boolean isGamepad = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                          || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
-                      if (isGamepad && !dev.isVirtual()) {
-                          names.add(dev.getName());
-                      }
-                  }
-                  if (names.isEmpty()) {
-                      statusController.setText("No physical controller detected (Touch overlay ready)");
-                      statusController.setTextColor(Color.parseColor("#B8C7D9"));
-                  } else {
-                      statusController.setText("Connected: " + names.get(0));
-                      statusController.setTextColor(Color.parseColor("#5ED38A"));
-                  }
-              }
-
-              private void launchEngine(boolean requireFolder) {
-                  String raw = prefs.getString(KEY_FOLDER_URI, null);
-                  if (requireFolder && (raw == null || raw.isEmpty())) {
-                      Toast.makeText(this, "Select your AC3 folder first (or tap 'Open Engine & Custom Games')", Toast.LENGTH_LONG).show();
-                      return;
-                  }
-                  try {
-                      Intent intent = new Intent(this, Class.forName("app.gamenative.MainActivity"));
-                      intent.putExtra("ac3_skip_login", true);
-                      intent.putExtra("ac3_preset_index", selectedPreset);
-                      if (raw != null && !raw.isEmpty()) {
-                          intent.putExtra("ac3_folder_uri", raw);
-                      }
-                      startActivity(intent);
-                  } catch (Exception e) {
-                      Toast.makeText(this, "Could not start engine: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                  }
-              }
-
-              @Override
-              protected void onResume() {
-                  super.onResume();
-                  if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
-                  refreshFolderStatus();
-                  refreshControllerStatus();
-              }
-
-              @Override
-              protected void onPause() {
-                  super.onPause();
-                  if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
-              }
-
-              @Override
-              public void onInputDeviceAdded(int deviceId) {
-                  runOnUiThread(this::refreshControllerStatus);
-              }
-
-              @Override
-              public void onInputDeviceRemoved(int deviceId) {
-                  runOnUiThread(this::refreshControllerStatus);
-              }
-
-              @Override
-              public void onInputDeviceChanged(int deviceId) {
-                  runOnUiThread(this::refreshControllerStatus);
-              }
-          }
-          """).lstrip()
-          with open(os.path.join(java_dir, "AC3HomeActivity.java"), "w", encoding="utf-8") as f:
-              f.write(activity_java)
-          print("Wrote AC3HomeActivity.java")
-
-          # Update AndroidManifest.xml so AC3HomeActivity is the sole MAIN/LAUNCHER entry
-          manifest_path = os.path.join("upstream", "app", "src", "main", "AndroidManifest.xml")
-          with open(manifest_path, "r", encoding="utf-8") as f:
-              manifest = f.read()
-
-          # Remove LAUNCHER category intent-filter from existing MainActivity (keep other intent filters)
-          def strip_launcher_filter(m):
-              block = m.group(0)
-              if "android.intent.category.LAUNCHER" in block:
-                  print("Stripping LAUNCHER intent-filter from existing activity")
-                  return ""
-              return block
-
-          new_manifest = re.sub(r'<intent-filter\b[^>]*>.*?</intent-filter>', strip_launcher_filter, manifest, flags=re.DOTALL)
-          assert new_manifest != manifest, "WARNING: Could not find existing LAUNCHER intent-filter in AndroidManifest.xml"
-
-          launcher_entry = textwrap.dedent("""
-                  <activity
-                      android:name="app.gamenative.AC3HomeActivity"
-                      android:exported="true"
-                      android:label="AC3 Launcher"
-                      android:launchMode="singleTask"
-                      android:screenOrientation="portrait"
-                      android:theme="@android:style/Theme.Material.NoActionBar">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          """)
-          assert "</application>" in new_manifest, "ERROR: </application> not found in AndroidManifest.xml"
-          new_manifest = new_manifest.replace("</application>", launcher_entry, 1)
-          with open(manifest_path, "w", encoding="utf-8") as f:
-              f.write(new_manifest)
-          print("Updated AndroidManifest.xml with AC3HomeActivity as MAIN/LAUNCHER")
-
-          # Diagnostic: search for skip-login logic inside GameNative so we can inspect/bypass cleanly
-          for root_d, _, files in os.walk(os.path.join("upstream", "app", "src", "main", "java")):
-              for fn in files:
-                  if fn.endswith(".kt") or fn.endswith(".java"):
-                      fp = os.path.join(root_d, fn)
-                      with open(fp, "r", encoding="utf-8", errors="ignore") as f:
-                          src = f.read()
-                      if "Skip login" in src or "skip_login" in src or "skipLogin" in src or "onSkipLogin" in src:
-                          print("FOUND LOGIN-SKIP REF:", fp)
-          PYEOF
-
-      - name: Configure Gradle & Android signing
-        id: signing
+      - name: Configure release signing and local.properties
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "Signing secrets found: building RELEASE APK"
-            mkdir -p upstream/app/keystores
-            echo "$KEYSTORE_BASE64" | base64 --decode > upstream/app/keystores/keystore
-            {
-              echo "storeFile=keystores/keystore"
-              echo "keyAlias=$KEY_ALIAS"
-              echo "storePassword=$KEYSTORE_PASSWORD"
-              echo "keyPassword=$KEY_PASSWORD"
-            } > upstream/app/keystores/keystore.properties
-            echo "build_type=release" >> "$GITHUB_OUTPUT"
-            echo "gradle_task=:app:assembleModernRelease" >> "$GITHUB_OUTPUT"
-          else
-            echo "No release signing secrets configured: building DEBUG APK"
-            echo "build_type=debug" >> "$GITHUB_OUTPUT"
-            echo "gradle_task=:app:assembleModernDebug" >> "$GITHUB_OUTPUT"
-          fi
+          mkdir -p upstream/app/keystores
+          echo "$KEYSTORE_BASE64" | base64 --decode > upstream/app/keystores/keystore
+          {
+            echo "storeFile=keystores/keystore"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > upstream/app/keystores/keystore.properties
 
-      - name: Build GameNative APK (modern ARM64)
+          if [ -f upstream/local.defaults.properties ]; then
+            cp upstream/local.defaults.properties upstream/local.properties
+          else
+            : > upstream/local.properties
+          fi
+          grep -q '^sdk.dir=' upstream/local.properties || echo "sdk.dir=$ANDROID_HOME" >> upstream/local.properties
+
+      - name: Build release-signed ARM64 APK
         working-directory: upstream
         run: |
-          if [ -f local.defaults.properties ]; then
-            cp local.defaults.properties local.properties
-          else
-            : > local.properties
-          fi
-          grep -q '^sdk.dir=' local.properties || echo "sdk.dir=$ANDROID_HOME" >> local.properties
-          echo "local.properties keys:"
-          cut -d= -f1 local.properties || true
           chmod +x gradlew
-          echo "=== Available Android SDK / NDK ==="
-          ls -la "$ANDROID_HOME/ndk" 2>/dev/null || true
-          ls -la "$ANDROID_HOME/platforms" 2>/dev/null || true
-          ./gradlew ${{ steps.signing.outputs.gradle_task }} --no-daemon -Pkotlin.daemon.jvmargs=-Xmx4g
+          ./gradlew :app:assembleModernRelease-signed --no-daemon -Pkotlin.daemon.jvmargs=-Xmx4g
 
       - name: Validate generated APK
         id: apk
         run: |
-          BUILD_TYPE="${{ steps.signing.outputs.build_type }}"
-          APK_PATH=$(find upstream/app/build/outputs/apk/modern/"$BUILD_TYPE" -name "*.apk" | head -n 1)
+          APK_DIR="upstream/app/build/outputs/apk/modern/release-signed"
+          APK_PATH=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: No APK found under upstream/app/build/outputs/apk/modern/$BUILD_TYPE"
+            echo "ERROR: No APK found in $APK_DIR"
             find upstream/app/build/outputs/apk -type f || true
             exit 1
           fi
@@ -618,13 +132,12 @@ jobs:
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
 
           BT=$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
-          echo "Using build-tools: $BT"
-          "$ANDROID_HOME/build-tools/$BT/aapt2" dump badging "$APK_PATH" | grep -E "package:|application-label:|native-code:" || true
+          "$ANDROID_HOME/build-tools/$BT/aapt2" dump badging "$APK_PATH" | grep -E "package:|application-label:|native-code:"
           "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs "$APK_PATH"
 
-      - name: Upload APK artifact
+      - name: Upload release-signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: AC3Launcher-gamenative-arm64-${{ steps.signing.outputs.build_type }}
+          name: AC3Launcher-arm64-release-signed
           path: ${{ steps.apk.outputs.apk_path }}
           retention-days: 30
